@@ -101,27 +101,47 @@ export default function LearningPlayer() {
     sessionKeyRef.current = `cpn_watch_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
   };
 
-  const recordCouponWatchSession = async (lessonId?: string) => {
+  const recordCouponLessonCompletion = async (lessonId?: string) => {
     const statusSnap = couponWatchStatusRef.current;
-    if (!id || !user || !statusSnap?.isCouponEnrollment) return;
+    if (!id || !user || !lessonId || !statusSnap?.isCouponEnrollment) return;
 
     const currentSessionKey = sessionKeyRef.current;
     if (recordedSessionKeysRef.current.has(currentSessionKey)) return;
     recordedSessionKeysRef.current.add(currentSessionKey);
+    rotateCouponSessionKey();
 
     try {
       const res = await couponMileageService.recordCouponCourseView({
         courseId: id,
         sessionKey: currentSessionKey,
         lessonId,
+        completed: true,
       });
       setCouponWatchStatus(res);
       couponWatchStatusRef.current = res;
 
-      if (res.incremented && res.maxViews && res.maxViews > 0) {
+      if (res.incremented) {
+        if (res.isCouponRestricted && res.isLimitReached && res.maxViews) {
+          setIsCouponLimitBlocked(true);
+          toast.info(
+            `전체 강의를 완주하여 쿠폰 최대 시청 가능 횟수(${res.maxViews}회)를 모두 사용하셨습니다.`,
+            { id: `coupon-view-${currentSessionKey}` }
+          );
+        } else if (res.maxViews && res.maxViews > 0) {
+          toast.success(
+            `전체 강의 완주 1회가 기록되었습니다. (현재 ${res.viewCount} / ${res.maxViews}회 시청)`,
+            { id: `coupon-view-${currentSessionKey}` }
+          );
+        } else {
+          toast.success(
+            `전체 강의 완주 1회가 기록되었습니다. (누적 ${res.viewCount}회)`,
+            { id: `coupon-view-${currentSessionKey}` }
+          );
+        }
+      } else if (res.isCouponRestricted && (res.roundTotalCount || 0) > 1) {
         toast.info(
-          `쿠폰 시청 횟수가 기록되었습니다. (현재 ${res.viewCount} / ${res.maxViews}회 시청)`,
-          { id: `coupon-view-${currentSessionKey}` }
+          `이번 회차 완주 진도: ${res.roundCompletedCount || 0} / ${res.roundTotalCount}강 (전체 완주 시 1회 차감)`,
+          { id: `coupon-round-${lessonId}` }
         );
       }
     } catch (err: any) {
@@ -144,19 +164,6 @@ export default function LearningPlayer() {
       }
     }
   };
-
-  // Record coupon watch count reliably when classroom video starts (idempotent per sessionKey)
-  useEffect(() => {
-    if (
-      loading ||
-      isCouponLimitBlocked ||
-      !activeItem?.vimeo_id ||
-      !couponWatchStatus?.isCouponEnrollment
-    ) {
-      return;
-    }
-    recordCouponWatchSession(activeItem.id);
-  }, [loading, isCouponLimitBlocked, activeItem?.id, activeItem?.vimeo_id, couponWatchStatus?.isCouponEnrollment]);
 
   // Vimeo controller tracking hook
   useEffect(() => {
@@ -321,10 +328,6 @@ export default function LearningPlayer() {
           loadLastPosition();
 
           player.on('play', function() {
-            const currentItem = activeItemRef.current;
-            if (isMounted && currentItem) {
-              recordCouponWatchSession(currentItem.id);
-            }
             player.getCurrentTime()
               .then((t: number) => {
                 if (isMounted) reportProgress('start', t);
@@ -347,24 +350,7 @@ export default function LearningPlayer() {
             const currentItem = activeItemRef.current;
             if (currentItem) {
               endedLessonsInSessionRef.current.add(currentItem.id);
-            }
-            const latestWatch = couponWatchStatusRef.current;
-            if (latestWatch?.isCouponEnrollment) {
-              if (
-                latestWatch.isCouponRestricted &&
-                latestWatch.maxViews !== null &&
-                latestWatch.viewCount >= latestWatch.maxViews
-              ) {
-                if (isMounted) {
-                  setIsCouponLimitBlocked(true);
-                  toast.info(
-                    `쿠폰 최대 시청 가능 횟수(${latestWatch.maxViews}회)를 모두 시청 완료하셨습니다.`
-                  );
-                }
-              } else {
-                // 영상이 끝난 뒤 다시 재생(Replay)하면 다음 시청 횟수로 집계되도록 세션 키 갱신
-                rotateCouponSessionKey();
-              }
+              recordCouponLessonCompletion(currentItem.id);
             }
             player.getCurrentTime()
               .then((t: number) => {
@@ -692,14 +678,23 @@ export default function LearningPlayer() {
               }`}
               title={
                 couponWatchStatus.maxViews
-                  ? `쿠폰 수강 중 · 최대 ${couponWatchStatus.maxViews}회 중 ${couponWatchStatus.viewCount}회 시청`
-                  : `쿠폰 수강 중 · 누적 ${couponWatchStatus.viewCount}회 시청 (무제한)`
+                  ? `전체 강의 완주 기준 · 최대 ${couponWatchStatus.maxViews}회 중 ${couponWatchStatus.viewCount}회 완주${
+                      (couponWatchStatus.roundTotalCount || 0) > 1
+                        ? ` (현재 회차 진도 ${couponWatchStatus.roundCompletedCount || 0}/${couponWatchStatus.roundTotalCount}강)`
+                        : ''
+                    }`
+                  : `전체 강의 완주 기준 · 누적 ${couponWatchStatus.viewCount}회 완주 (무제한)`
               }
             >
               <Eye className="w-3.5 h-3.5 shrink-0" />
               {couponWatchStatus.maxViews ? (
                 <span>
                   쿠폰 시청 {couponWatchStatus.viewCount} / {couponWatchStatus.maxViews}회
+                  {(couponWatchStatus.roundTotalCount || 0) > 1 && !isCouponLimitBlocked && (
+                    <span className="hidden sm:inline opacity-75 font-bold ml-1.5">
+                      · 완주 {couponWatchStatus.roundCompletedCount || 0}/{couponWatchStatus.roundTotalCount}강
+                    </span>
+                  )}
                 </span>
               ) : (
                 <span>쿠폰 시청 {couponWatchStatus.viewCount}회 (무제한)</span>
@@ -731,13 +726,13 @@ export default function LearningPlayer() {
                     <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-rose-950 text-rose-300 border border-rose-800/70 text-xs font-black tabular-nums">
                       <Ticket className="w-3.5 h-3.5" />
                       시청 횟수 {couponWatchStatus?.viewCount ?? couponWatchStatus?.maxViews} /{' '}
-                      {couponWatchStatus?.maxViews}회 소진 완료
+                      {couponWatchStatus?.maxViews}회 완주 완료
                     </div>
                     <h3 className="text-base sm:text-xl font-black text-white break-keep pt-1">
-                      쿠폰 최대 시청 가능 횟수({couponWatchStatus?.maxViews}회)를 모두 사용하셨습니다.
+                      쿠폰 최대 시청 가능 횟수({couponWatchStatus?.maxViews}회 완주)를 모두 사용하셨습니다.
                     </h3>
                     <p className="text-xs sm:text-sm font-medium text-gray-400 leading-relaxed break-keep">
-                      보유하신 무료 수강 쿠폰({couponWatchStatus?.couponName || '무료 수강 쿠폰'})의 수강 가능 기간 내 허용된 시청 횟수가 모두 소진되어 추가 재생이 제한됩니다.
+                      보유하신 무료 수강 쿠폰({couponWatchStatus?.couponName || '무료 수강 쿠폰'})의 수강 가능 기간 내 허용된 전체 강의 완주 횟수가 모두 소진되어 추가 재생이 제한됩니다.
                     </p>
                   </div>
                   <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-2">
@@ -1066,21 +1061,7 @@ export default function LearningPlayer() {
                                    toast.error('쿠폰 최대 시청 가능 횟수를 모두 소진하였습니다.');
                                    return;
                                  }
-                                 if (endedLessonsInSessionRef.current.has(item.id)) {
-                                   const latestWatch = couponWatchStatusRef.current;
-                                   if (
-                                     latestWatch?.isCouponRestricted &&
-                                     latestWatch.maxViews !== null &&
-                                     latestWatch.viewCount >= latestWatch.maxViews
-                                   ) {
-                                     setIsCouponLimitBlocked(true);
-                                     toast.error(
-                                       `쿠폰 최대 시청 가능 횟수(${latestWatch.maxViews}회)를 모두 소진하였습니다.`
-                                     );
-                                     return;
-                                   }
-                                   rotateCouponSessionKey();
-                                 }
+                                 rotateCouponSessionKey();
                                  setActiveItem(item);
                                  if (window.innerWidth < 768) setIsSidebarOpen(false);
                                }}

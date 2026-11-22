@@ -126,6 +126,9 @@ export interface CourseCouponWatchStatus {
   remainingViews: number | null;
   isLimitReached: boolean;
   expiresAt: string | null;
+  roundCompletedCount?: number;
+  roundTotalCount?: number;
+  currentRoundCompletedLessonIds?: string[];
 }
 
 export function isCourseBeforeStartDate(startDate?: string | null): boolean {
@@ -340,14 +343,20 @@ export const couponMileageService = {
       remainingViews: typeof res.remainingViews === 'number' ? Math.max(0, res.remainingViews) : null,
       isLimitReached: Boolean(res.isLimitReached),
       expiresAt: res.expiresAt || null,
+      roundCompletedCount: Math.max(0, Number(res.roundCompletedCount) || 0),
+      roundTotalCount: Math.max(0, Number(res.roundTotalCount) || 0),
+      currentRoundCompletedLessonIds: Array.isArray(res.currentRoundCompletedLessonIds)
+        ? res.currentRoundCompletedLessonIds
+        : [],
     };
   },
 
-  // 일반 회원: 강의실 시청 시 쿠폰 시청 횟수 기록 (세션 중복 방지 및 제한 초과 차단)
+  // 일반 회원: 강의 전체 완주 기준 레슨 완료 기록 및 횟수 차감
   async recordCouponCourseView(params: {
     courseId: string;
     sessionKey: string;
     lessonId?: string;
+    completed?: boolean;
   }): Promise<
     CourseCouponWatchStatus & {
       incremented: boolean;
@@ -365,6 +374,11 @@ export const couponMileageService = {
       remainingViews: typeof res.remainingViews === 'number' ? Math.max(0, res.remainingViews) : null,
       isLimitReached: Boolean(res.isLimitReached),
       expiresAt: res.expiresAt || null,
+      roundCompletedCount: Math.max(0, Number(res.roundCompletedCount) || 0),
+      roundTotalCount: Math.max(0, Number(res.roundTotalCount) || 0),
+      currentRoundCompletedLessonIds: Array.isArray(res.currentRoundCompletedLessonIds)
+        ? res.currentRoundCompletedLessonIds
+        : [],
       incremented: Boolean(res.incremented),
       isCurrentSessionAllowed: res.isCurrentSessionAllowed !== false,
     };

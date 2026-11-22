@@ -1020,7 +1020,7 @@ export default function CouponMileageManagement() {
                     <div className="flex items-start gap-2">
                       <Eye className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                       <span>
-                        쿠폰 사용 시점 기준 <strong>{Math.max(1, Number(tplDurationDays) || 1)}일 수강 가능 기간 내에서 최대 {Math.max(1, Number(tplMaxViews) || 1)}회</strong>까지만 강의를 시청할 수 있으며, 회원의 내 강의실에서 시청 횟수가 실시간으로 표시됩니다.
+                        쿠폰 사용 시점 기준 <strong>{Math.max(1, Number(tplDurationDays) || 1)}일 수강 가능 기간 내에서 최대 {Math.max(1, Number(tplMaxViews) || 1)}회</strong>(전체 강의 처음부터 끝까지 완주 시 1회 차감)까지만 수강할 수 있으며, 중간 이탈·챕터 이동 시에는 차감되지 않습니다.
                       </span>
                     </div>
                   </div>

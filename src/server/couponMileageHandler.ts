@@ -143,6 +143,29 @@ function normalizeMaxViewsInput(raw: any): {
   return { ok: true, value: parsed };
 }
 
+function extractRequiredCourseLessonIds(course: any): string[] {
+  const curriculum = Array.isArray(course?.curriculum)
+    ? course.curriculum
+    : safeParseJson<any[]>(course?.curriculum, []);
+  const allItems: Array<{ id: string; hasVideo: boolean }> = [];
+  const seen = new Set<string>();
+
+  for (const section of curriculum || []) {
+    const items = Array.isArray(section?.items) ? section.items : [];
+    for (const item of items) {
+      const itemId = String(item?.id || "").trim();
+      if (!itemId || seen.has(itemId)) continue;
+      seen.add(itemId);
+      const hasVideo = Boolean(String(item?.vimeo_id || "").trim());
+      allItems.push({ id: itemId, hasVideo });
+    }
+  }
+
+  const videoItems = allItems.filter((x) => x.hasVideo).map((x) => x.id);
+  if (videoItems.length > 0) return videoItems;
+  return allItems.map((x) => x.id);
+}
+
 async function resolveActiveCouponForCourse(
   supabaseAdmin: SupabaseClient,
   userId: string,
@@ -159,6 +182,10 @@ async function resolveActiveCouponForCourse(
   remainingViews: number | null;
   isLimitReached: boolean;
   expiresAt: string | null;
+  requiredLessonIds: string[];
+  currentRoundCompletedLessonIds: string[];
+  roundCompletedCount: number;
+  roundTotalCount: number;
 }> {
   const emptyResult = {
     isCouponEnrollment: false,
@@ -172,13 +199,21 @@ async function resolveActiveCouponForCourse(
     remainingViews: null,
     isLimitReached: false,
     expiresAt: null,
+    requiredLessonIds: [],
+    currentRoundCompletedLessonIds: [],
+    roundCompletedCount: 0,
+    roundTotalCount: 0,
   };
 
   if (!userId || !courseId) return emptyResult;
 
   const [profileRes, courseRes, ordersRes, enrollRes, couponsRes] = await Promise.all([
     supabaseAdmin.from("profiles").select("id, role").eq("id", userId).maybeSingle(),
-    supabaseAdmin.from("courses").select("id, category, min_member_grade, is_free, is_duration_based").eq("id", courseId).maybeSingle(),
+    supabaseAdmin
+      .from("courses")
+      .select("id, category, min_member_grade, is_free, is_duration_based, curriculum")
+      .eq("id", courseId)
+      .maybeSingle(),
     supabaseAdmin
       .from("orders")
       .select("id, status, created_at")
@@ -282,6 +317,15 @@ async function resolveActiveCouponForCourse(
   const expiresAt =
     latestCoupon.meta.enrollment_expires_at || latestEnrollment?.expires_at || null;
 
+  const requiredLessonIds = extractRequiredCourseLessonIds(course);
+  const requiredSet = new Set(requiredLessonIds);
+  const rawCompletedRound = Array.isArray(latestCoupon.meta.current_round_completed_lesson_ids)
+    ? latestCoupon.meta.current_round_completed_lesson_ids.map((v: any) => String(v || "").trim())
+    : [];
+  const currentRoundCompletedLessonIds = Array.from(
+    new Set(rawCompletedRound.filter((lid: string) => lid && requiredSet.has(lid)))
+  );
+
   return {
     isCouponEnrollment: true,
     isCouponRestricted: maxViews !== null,
@@ -294,6 +338,10 @@ async function resolveActiveCouponForCourse(
     remainingViews,
     isLimitReached,
     expiresAt,
+    requiredLessonIds,
+    currentRoundCompletedLessonIds,
+    roundCompletedCount: currentRoundCompletedLessonIds.length,
+    roundTotalCount: requiredLessonIds.length,
   };
 }
 
@@ -872,6 +920,8 @@ export async function handleCouponMileageAction(params: {
         view_count: 0,
         last_viewed_at: null,
         watch_sessions: [],
+        current_round_completed_lesson_ids: [],
+        recent_completion_events: [],
         status: "available",
         issued_at: nowIso,
         issued_by: requestingUser.id,
@@ -1519,6 +1569,8 @@ export async function handleCouponMileageAction(params: {
       view_count: 0,
       last_viewed_at: null,
       watch_sessions: [],
+      current_round_completed_lesson_ids: [],
+      recent_completion_events: [],
       status: "used",
       used_at: usedAtIso,
       enrollment_expires_at: expiresAtIso,
@@ -1582,17 +1634,23 @@ export async function handleCouponMileageAction(params: {
         remainingViews: ctx.remainingViews,
         isLimitReached: ctx.isLimitReached,
         expiresAt: ctx.expiresAt,
+        roundCompletedCount: ctx.roundCompletedCount,
+        roundTotalCount: ctx.roundTotalCount,
+        currentRoundCompletedLessonIds: ctx.currentRoundCompletedLessonIds,
       },
     };
   }
 
   // ===========================================================================
-  // 11. MEMBER: 쿠폰 수강 강의 시청 횟수 기록 및 최대 횟수 초과 차단
+  // 11. MEMBER: 쿠폰 수강 강의 전체 완주 시 시청 횟수 차감 기록 및 제한 초과 차단
+  // - 챕터 이동, 중간 나가기 후 재입장 시에는 차감하지 않고 현재 회차 진도만 저장
+  // - 강의 내 모든 필수 영상 레슨을 처음부터 끝까지 완주했을 때만 1회 차감
   // ===========================================================================
   if (action === "record-coupon-course-view") {
     const courseId = String(body.courseId || "").trim();
     const cleanSessionKey = String(body.sessionKey || "").trim();
     const lessonId = String(body.lessonId || "").trim();
+    const isLessonCompleted = body.completed === true;
 
     if (!courseId || !cleanSessionKey) {
       return {
@@ -1618,6 +1676,9 @@ export async function handleCouponMileageAction(params: {
           isLimitReached: false,
           isCurrentSessionAllowed: true,
           expiresAt: null,
+          roundCompletedCount: 0,
+          roundTotalCount: 0,
+          currentRoundCompletedLessonIds: [],
         },
       };
     }
@@ -1633,14 +1694,22 @@ export async function handleCouponMileageAction(params: {
       };
     }
 
-    const rawSessions = Array.isArray(ctx.couponMeta.watch_sessions)
-      ? ctx.couponMeta.watch_sessions
-      : [];
-    const alreadyRecordedInSession = rawSessions.some(
-      (s: any) => s && String(s.sessionKey || "") === cleanSessionKey
-    );
+    // 이미 최대 시청 가능 횟수(완주 횟수)를 모두 소진한 경우 차단
+    if (ctx.maxViews !== null && ctx.viewCount >= ctx.maxViews) {
+      return {
+        httpStatus: 403,
+        payload: {
+          status: "error",
+          code: "COUPON_VIEW_LIMIT_EXCEEDED",
+          maxViews: ctx.maxViews,
+          viewCount: ctx.viewCount,
+          message: `쿠폰 최대 시청 가능 횟수(${ctx.maxViews}회 완주)를 모두 소진하여 더 이상 시청하실 수 없습니다.`,
+        },
+      };
+    }
 
-    if (alreadyRecordedInSession) {
+    // 단순 입장/재생 시작 호출(completed !== true)은 횟수를 차감하지 않고 현재 상태만 반환
+    if (!isLessonCompleted || !lessonId) {
       return {
         httpStatus: 200,
         payload: {
@@ -1656,40 +1725,102 @@ export async function handleCouponMileageAction(params: {
           isLimitReached: ctx.isLimitReached,
           isCurrentSessionAllowed: true,
           expiresAt: ctx.expiresAt,
+          roundCompletedCount: ctx.roundCompletedCount,
+          roundTotalCount: ctx.roundTotalCount,
+          currentRoundCompletedLessonIds: ctx.currentRoundCompletedLessonIds,
         },
       };
     }
 
-    // 새로운 시청 세션 시작 시 최대 시청 가능 횟수 초과 여부 검사
-    if (ctx.maxViews !== null && ctx.viewCount >= ctx.maxViews) {
+    // 서버 커리큘럼에 실제로 존재하는 레슨인지 검증
+    const requiredSet = new Set(ctx.requiredLessonIds);
+    if (requiredSet.size === 0 || !requiredSet.has(lessonId)) {
       return {
-        httpStatus: 403,
+        httpStatus: 200,
         payload: {
-          status: "error",
-          code: "COUPON_VIEW_LIMIT_EXCEEDED",
+          status: "success",
+          incremented: false,
+          isCouponEnrollment: true,
+          isCouponRestricted: ctx.isCouponRestricted,
+          couponId: ctx.couponId,
+          couponName: ctx.couponName,
           maxViews: ctx.maxViews,
           viewCount: ctx.viewCount,
-          message: `쿠폰 최대 시청 가능 횟수(${ctx.maxViews}회)를 모두 소진하여 더 이상 시청하실 수 없습니다.`,
+          remainingViews: ctx.remainingViews,
+          isLimitReached: ctx.isLimitReached,
+          isCurrentSessionAllowed: true,
+          expiresAt: ctx.expiresAt,
+          roundCompletedCount: ctx.roundCompletedCount,
+          roundTotalCount: ctx.roundTotalCount,
+          currentRoundCompletedLessonIds: ctx.currentRoundCompletedLessonIds,
         },
       };
     }
 
+    // 동일한 영상 재생 완료 이벤트 중복 처리 방지 (idempotency)
+    const rawCompletionEvents = Array.isArray(ctx.couponMeta.recent_completion_events)
+      ? ctx.couponMeta.recent_completion_events.map((v: any) => String(v || "").trim())
+      : [];
+    if (rawCompletionEvents.includes(cleanSessionKey)) {
+      return {
+        httpStatus: 200,
+        payload: {
+          status: "success",
+          incremented: false,
+          isCouponEnrollment: true,
+          isCouponRestricted: ctx.isCouponRestricted,
+          couponId: ctx.couponId,
+          couponName: ctx.couponName,
+          maxViews: ctx.maxViews,
+          viewCount: ctx.viewCount,
+          remainingViews: ctx.remainingViews,
+          isLimitReached: ctx.isLimitReached,
+          isCurrentSessionAllowed: true,
+          expiresAt: ctx.expiresAt,
+          roundCompletedCount: ctx.roundCompletedCount,
+          roundTotalCount: ctx.roundTotalCount,
+          currentRoundCompletedLessonIds: ctx.currentRoundCompletedLessonIds,
+        },
+      };
+    }
+
+    const nextRoundCompletedSet = new Set(ctx.currentRoundCompletedLessonIds);
+    nextRoundCompletedSet.add(lessonId);
+
+    const allRequiredCompleted = ctx.requiredLessonIds.every((reqId) =>
+      nextRoundCompletedSet.has(reqId)
+    );
+
     const nowIso = new Date().toISOString();
-    const nextViewCount = ctx.viewCount + 1;
-    const nextSessions = [
-      ...rawSessions.slice(-99),
-      {
-        sessionKey: cleanSessionKey,
-        lessonId,
-        viewedAt: nowIso,
-      },
-    ];
+    const rawSessions = Array.isArray(ctx.couponMeta.watch_sessions)
+      ? ctx.couponMeta.watch_sessions
+      : [];
+
+    const nextViewCount = allRequiredCompleted ? ctx.viewCount + 1 : ctx.viewCount;
+    const nextRoundCompletedLessonIds = allRequiredCompleted
+      ? []
+      : Array.from(nextRoundCompletedSet);
+    const nextSessions = allRequiredCompleted
+      ? [
+          ...rawSessions.slice(-99),
+          {
+            round: nextViewCount,
+            sessionKey: cleanSessionKey,
+            lastLessonId: lessonId,
+            completedLessonIds: ctx.requiredLessonIds,
+            viewedAt: nowIso,
+          },
+        ]
+      : rawSessions;
+    const nextCompletionEvents = [...rawCompletionEvents.slice(-199), cleanSessionKey];
 
     const updatedMeta = {
       ...ctx.couponMeta,
       view_count: nextViewCount,
-      last_viewed_at: nowIso,
+      last_viewed_at: allRequiredCompleted ? nowIso : ctx.couponMeta.last_viewed_at || null,
+      current_round_completed_lesson_ids: nextRoundCompletedLessonIds,
       watch_sessions: nextSessions,
+      recent_completion_events: nextCompletionEvents,
     };
 
     const { error: saveErr } = await supabaseAdmin
@@ -1714,7 +1845,7 @@ export async function handleCouponMileageAction(params: {
       httpStatus: 200,
       payload: {
         status: "success",
-        incremented: true,
+        incremented: allRequiredCompleted,
         isCouponEnrollment: true,
         isCouponRestricted: ctx.isCouponRestricted,
         couponId: ctx.couponId,
@@ -1725,6 +1856,9 @@ export async function handleCouponMileageAction(params: {
         isLimitReached: nextLimitReached,
         isCurrentSessionAllowed: true,
         expiresAt: ctx.expiresAt,
+        roundCompletedCount: nextRoundCompletedLessonIds.length,
+        roundTotalCount: ctx.requiredLessonIds.length,
+        currentRoundCompletedLessonIds: nextRoundCompletedLessonIds,
       },
     };
   }

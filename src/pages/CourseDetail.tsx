@@ -1380,7 +1380,7 @@ export default function CourseDetail() {
                     <span className="text-slate-600 font-extrabold shrink-0">최대 시청 가능 횟수</span>
                     <span className="font-black text-indigo-700 tabular-nums">
                       {availableCourseCoupon.max_views
-                        ? `수강 기간 내 최대 ${availableCourseCoupon.max_views}회`
+                        ? `전체 강의 완주 기준 최대 ${availableCourseCoupon.max_views}회`
                         : '제한 없음 (무제한 시청)'}
                     </span>
                   </div>
