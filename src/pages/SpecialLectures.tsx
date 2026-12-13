@@ -12,6 +12,7 @@ import { cmsService, Banner } from '@/services/cmsService';
 import { Course } from '@/types';
 import { toast } from 'sonner';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { CourseClosedBadge, isCourseRegistrationClosed } from '@/components/course/CourseClosedBadge';
 
 export default function SpecialLectures() {
   const [courses, setCourses] = useState<Course[]>([]);
@@ -108,8 +109,7 @@ export default function SpecialLectures() {
 }
 
 function CourseCard({ course, type }: { course: Course, type: 'online' | 'offline' }) {
-  const hasRegEnded = course.reg_end_date ? new Date() > new Date(course.reg_end_date) : false;
-  const isSoldOut = course.is_force_closed || hasRegEnded || (course.max_capacity && (course.enrolled_count || 0) >= course.max_capacity);
+  const isClosed = isCourseRegistrationClosed(course);
   const dateLabel = course.start_date
     ? new Date(course.start_date).toLocaleDateString('ko-KR')
     : (type === 'online' ? '상시 진행' : '일정 예정');
@@ -136,14 +136,13 @@ function CourseCard({ course, type }: { course: Course, type: 'online' | 'offlin
           </Badge>
         </div>
         
-        {type === 'offline' && (
-          <div className={cn(
-            "absolute top-3 right-3 text-white font-bold text-[10px] px-2.5 py-0.5 rounded-full shadow-sm flex items-center",
-            isSoldOut ? "bg-slate-600" : "bg-red-600"
-          )}>
-            {isSoldOut ? (hasRegEnded ? "접수 마감" : "모집 마감") : course.max_capacity ? `모집 인원 ${course.max_capacity}명` : "신청 가능"}
+        {isClosed ? (
+          <CourseClosedBadge />
+        ) : type === 'offline' ? (
+          <div className="absolute top-3 right-3 bg-slate-900/85 text-white font-bold text-[10px] px-2.5 py-0.5 rounded-full shadow-sm flex items-center">
+            {course.max_capacity ? `모집 인원 ${course.max_capacity}명` : "신청 가능"}
           </div>
-        )}
+        ) : null}
       </div>
 
       <div className="space-y-1.5 sm:space-y-2 px-0.5">

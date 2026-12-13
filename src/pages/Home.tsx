@@ -9,6 +9,7 @@ import { courseService } from '@/services/courseService';
 import { reviewService, Review } from '@/services/reviewService';
 import { Course } from '@/types';
 import { supabase } from '@/lib/supabase';
+import { CourseClosedBadge, isCourseRegistrationClosed } from '@/components/course/CourseClosedBadge';
 
 export default function Home() {
   const [banners, setBanners] = useState<Banner[]>([]);
@@ -76,7 +77,23 @@ export default function Home() {
             .then(data => setBanners(data || []))
             .catch(err => console.error('Failed to load banners in loadData', err)),
           courseService.getCourses()
-            .then(data => setCourses(data || []))
+            .then(async (data) => {
+              const rawCourses = data || [];
+              const enriched = await Promise.all(
+                rawCourses.map(async (c) => {
+                  if (c.max_capacity && c.max_capacity > 0) {
+                    try {
+                      const { count } = await courseService.getEnrollmentCount(c.id);
+                      return { ...c, enrolled_count: count || 0 };
+                    } catch {
+                      return c;
+                    }
+                  }
+                  return c;
+                })
+              );
+              setCourses(enriched);
+            })
             .catch(err => console.error('Failed to load courses in loadData', err)),
           reviewService.getBestReviews()
             .then(async (data) => {
@@ -157,6 +174,7 @@ export default function Home() {
     is_free: c.is_free,
     discount: (c.price && c.discount_price) ? Math.round((1 - (c.discount_price / c.price)) * 100) : 0,
     thumbnail: c.thumbnail || 'https://images.unsplash.com/photo-1551288049-bbbda5012375?auto=format&fit=crop&q=80&w=800',
+    isClosed: isCourseRegistrationClosed(c),
   }));
 
   const onlineCourses = courses.filter(c => c.category === 'live' || c.category === 'special_online').map(c => ({
@@ -169,6 +187,7 @@ export default function Home() {
     discount_price: c.discount_price,
     is_free: c.is_free,
     discount: (c.price && c.discount_price) ? Math.round((1 - (c.discount_price / c.price)) * 100) : 0,
+    isClosed: isCourseRegistrationClosed(c),
   }));
 
   const offlineCourses = courses.filter(c => c.category === 'special' || c.category === 'special_offline').map(c => ({
@@ -183,6 +202,7 @@ export default function Home() {
     discount_price: c.discount_price,
     is_free: c.is_free,
     discount: (c.price && c.discount_price) ? Math.round((1 - (c.discount_price / c.price)) * 100) : 0,
+    isClosed: isCourseRegistrationClosed(c),
   }));
 
   useEffect(() => {
@@ -524,6 +544,7 @@ function CourseSection({ title, subtitle, items, type = 'regular', moreLink = '/
                     {item.badge}
                   </Badge>
                 )}
+                {item.isClosed && <CourseClosedBadge />}
                 {type === 'regular' && (
                   <div className="hidden sm:flex absolute bottom-3.5 right-3.5 bg-white/90 backdrop-blur-sm p-2 rounded-full opacity-0 group-hover:opacity-100 transition-opacity">
                     <Play className="w-4 h-4 text-purple-600 fill-current" />

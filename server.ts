@@ -20,6 +20,10 @@ import {
   handleInicisSettingsAction,
 } from "./src/server/inicisConfigHelper";
 import {
+  TOSS_PAYMENT_ACTIONS,
+  handleTossPaymentAction,
+} from "./src/server/tossPaymentHandler";
+import {
   fetchCourseOgMeta,
   getRequestOrigin,
   injectOgTagsIntoHtml,
@@ -1776,18 +1780,14 @@ async function startServer() {
   app.post("/api/core-api", async (req, res) => {
     console.log("POST /api/core-api called with action:", req.body?.action);
     try {
-      if (!supabaseAdmin) {
-        return res.status(500).json({ status: "error", message: "Supabase Administrator credentials not configured." });
-      }
-
-      const { action } = req.body;
+      const { action } = req.body || {};
       if (!action) {
         return res.status(400).json({ status: "error", message: "Missing required API action descriptor." });
       }
 
       const authHeader = req.headers.authorization;
       let requestingUser = null;
-      if (authHeader && authHeader.startsWith("Bearer ")) {
+      if (supabaseAdmin && authHeader && authHeader.startsWith("Bearer ")) {
         const token = authHeader.split(" ")[1];
         try {
           const { data: { user }, error: authErr } = await supabaseAdmin.auth.getUser(token);
@@ -1800,6 +1800,7 @@ async function startServer() {
       }
 
       const isAdminCheck = async (uid: string) => {
+        if (!supabaseAdmin) return false;
         const { data: profile } = await supabaseAdmin
           .from("profiles")
           .select("role, email")
@@ -1807,6 +1808,22 @@ async function startServer() {
           .maybeSingle();
         return !!(profile && (profile.role === "admin" || profile.role === "super_admin"));
       };
+
+      // TOSS PAYMENTS V2 (Billing, Normal/Widget, Admin Settings & Sales)
+      if (TOSS_PAYMENT_ACTIONS.has(action)) {
+        const result = await handleTossPaymentAction({
+          action,
+          body: req.body || {},
+          supabaseAdmin,
+          requestingUser,
+          isAdminCheck,
+        });
+        return res.status(result.httpStatus).json(result.payload);
+      }
+
+      if (!supabaseAdmin) {
+        return res.status(500).json({ status: "error", message: "Supabase Administrator credentials not configured." });
+      }
 
       // 1. Lesson/course access verification
       if (action === "verify-lesson-access") {

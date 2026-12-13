@@ -486,9 +486,9 @@ export default function AdminSalesManagement() {
       {/* Header */}
       <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl md:text-3xl font-black tracking-tight text-slate-900">매출 및 결제 관리</h1>
+          <h1 className="text-2xl md:text-3xl font-black tracking-tight text-slate-900">(구)매출관리 (KG이니시스)</h1>
           <p className="text-sm text-slate-500 mt-1">
-            결제 내역을 한눈에 확인하고, 거래별 상세 정보 조회 및 환불 처리를 진행합니다.
+            현재 운영 중인 KG이니시스 결제 내역을 조회하고 거래별 상세 정보 확인 및 환불 처리를 진행합니다.
           </p>
         </div>
         <div className="flex gap-2 flex-wrap">

@@ -12,6 +12,7 @@ import { Course } from '@/types';
 import { toast } from 'sonner';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { useAuthStore } from '@/store/useAuthStore';
+import { CourseClosedBadge, isCourseRegistrationClosed } from '@/components/course/CourseClosedBadge';
 
 export default function Courses() {
   const { user } = useAuthStore();
@@ -47,7 +48,21 @@ export default function Courses() {
         courseService.getCourses(),
         cmsService.getBanners('course')
       ]);
-      setCourses(courseData.filter(c => c.category === 'regular' || !c.category));
+      const filtered = courseData.filter(c => c.category === 'regular' || !c.category);
+      const enriched = await Promise.all(
+        filtered.map(async (c) => {
+          if (c.max_capacity && c.max_capacity > 0) {
+            try {
+              const { count } = await courseService.getEnrollmentCount(c.id);
+              return { ...c, enrolled_count: count || 0 };
+            } catch {
+              return c;
+            }
+          }
+          return c;
+        })
+      );
+      setCourses(enriched);
       setBanners(bannerData);
     } catch (error) {
       toast.error('데이터를 불러오는데 실패했습니다.');
@@ -113,6 +128,7 @@ export default function Courses() {
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" 
                       alt={course.title} 
                     />
+                    {isCourseRegistrationClosed(course) && <CourseClosedBadge />}
                     <div className="hidden sm:flex absolute bottom-4 right-4 bg-white p-2.5 rounded-full shadow-lg opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0 transition-all">
                       <Play className="w-4 h-4 text-purple-600 fill-current" />
                     </div>

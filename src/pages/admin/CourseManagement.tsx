@@ -21,6 +21,7 @@ import { supabase } from '@/lib/supabase';
 import { reviewService } from '@/services/reviewService';
 import { Course } from '@/types';
 import { toast } from 'sonner';
+import { CourseClosedBadge, isCourseRegistrationClosed } from '@/components/course/CourseClosedBadge';
 
 export default function AdminCourseManagement() {
   const navigate = useNavigate();
@@ -200,6 +201,9 @@ export default function AdminCourseManagement() {
                             {course.status === 'published' ? '공개 중' : '초안'}
                           </Badge>
                         </div>
+                        {isCourseRegistrationClosed(course) && (
+                          <CourseClosedBadge className="top-2 right-2 sm:top-2 sm:right-2" />
+                        )}
                       </div>
                       
                       <div className="flex-1 p-6 flex flex-col justify-between">

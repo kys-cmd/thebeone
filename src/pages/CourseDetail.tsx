@@ -28,6 +28,7 @@ import {
 import { Course } from '@/types';
 import { cn } from '@/lib/utils';
 import DynamicCourseRenderer from '@/components/course/DynamicCourseRenderer';
+import { CourseClosedBadge } from '@/components/course/CourseClosedBadge';
 import { PaymentButton } from '@/components/PaymentButton';
 import { courseService } from '@/services/courseService';
 import { instructorService } from '@/services/instructorService';
@@ -750,13 +751,14 @@ export default function CourseDetail() {
             <div className="flex-1 space-y-5 sm:space-y-7 w-full">
               {/* Mobile Thumbnail Preview */}
               {course.thumbnail && (
-                <div className="lg:hidden w-full rounded-2xl overflow-hidden border border-white/15 shadow-xl mb-2">
+                <div className="lg:hidden relative w-full rounded-2xl overflow-hidden border border-white/15 shadow-xl mb-2">
                   <img
                     src={course.thumbnail}
                     referrerPolicy="no-referrer"
                     className="w-full h-auto block"
                     alt={course.title}
                   />
+                  {isSoldOut && <CourseClosedBadge />}
                 </div>
               )}
 
@@ -826,6 +828,7 @@ export default function CourseDetail() {
                     <PlayCircle className="w-16 h-16 text-white drop-shadow-2xl" />
                   </div>
                 )}
+                {isSoldOut && <CourseClosedBadge />}
               </div>
 
               <div className="space-y-6">

@@ -11,6 +11,7 @@ import { cmsService, Banner } from '@/services/cmsService';
 import { Course } from '@/types';
 import { useAuthStore } from '@/store/useAuthStore';
 import { toast } from 'sonner';
+import { CourseClosedBadge, isCourseRegistrationClosed } from '@/components/course/CourseClosedBadge';
 
 export default function BeOneExclusive() {
   const navigate = useNavigate();
@@ -150,12 +151,14 @@ export default function BeOneExclusive() {
 }
 
 function CourseCard({ course }: { course: Course }) {
+  const isClosed = isCourseRegistrationClosed(course);
   return (
     <Link to={`/course/${course.id}`} className="group flex flex-col gap-4">
       <div className="relative aspect-[16/10] bg-gray-100 rounded-xl overflow-hidden shadow-sm group-hover:shadow-2xl transition-all duration-500">
         {course.thumbnail ? (
           <img 
             src={course.thumbnail} 
+            referrerPolicy="no-referrer"
             className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700" 
             alt={course.title} 
           />
@@ -171,6 +174,7 @@ function CourseCard({ course }: { course: Course }) {
             비원커뮤니티 회원 전용
           </Badge>
         </div>
+        {isClosed && <CourseClosedBadge />}
       </div>
 
       <div className="space-y-2 px-1">

@@ -28,6 +28,7 @@ import Register from './pages/auth/Register';
 import AuthCallback from './pages/auth/AuthCallback';
 import ResetPassword from './pages/auth/ResetPassword';
 import PaymentCallback from './pages/payment/Callback';
+import NewPayPage from './pages/NewPay';
 
 // Support & Legal Pages
 import NoticePage from './pages/support/Notice';
@@ -51,6 +52,7 @@ const AdminCommunityEditor = lazy(() => import('./pages/admin/CommunityEditor'))
 const AdminStatistics = lazy(() => import('./pages/admin/Statistics'));
 const AdminSystemSettings = lazy(() => import('./pages/admin/SystemSettings'));
 const AdminSalesManagement = lazy(() => import('./pages/admin/SalesManagement'));
+const AdminTossSalesManagement = lazy(() => import('./pages/admin/TossSalesManagement'));
 const AdminInstructorManagement = lazy(() => import('./pages/admin/InstructorManagement'));
 const AdminReviewManagement = lazy(() => import('./pages/admin/ReviewManagement'));
 const AdminSupportInquiries = lazy(() => import('./pages/admin/SupportInquiries'));
@@ -65,7 +67,10 @@ const AdminNotificationManagement = lazy(() => import('./pages/admin/Notificatio
  * (기본정보 입력 화면 자체와 인증/결제 콜백)
  */
 const isProfileGateExempt = (pathname: string) =>
-  pathname === '/mypage' || pathname.startsWith('/auth') || pathname.startsWith('/payment');
+  pathname === '/mypage' ||
+  pathname.startsWith('/auth') ||
+  pathname.startsWith('/payment') ||
+  pathname.startsWith('/new_pay');
 
 /**
  * 구글 간편가입 회원이 기본정보를 저장하기 전에는 서비스를 이용할 수 없도록 막는다.
@@ -122,7 +127,10 @@ function PublicLayout() {
   const { user, provider, isLoading } = useAuthStore();
   const location = useLocation();
 
-  const isAuthRoute = location.pathname.startsWith('/auth') || location.pathname.startsWith('/payment');
+  const isAuthRoute =
+    location.pathname.startsWith('/auth') ||
+    location.pathname.startsWith('/payment') ||
+    location.pathname.startsWith('/new_pay');
 
   const isIncomplete = isProfileIncomplete(user, provider);
 
@@ -253,6 +261,7 @@ function AppContent() {
           <Route path="community/edit/:id" element={<AdminCommunityEditor />} />
           <Route path="community/:id" element={<AdminCommunityManagement />} />
           <Route path="sales" element={<AdminSalesManagement />} />
+          <Route path="toss-sales" element={<AdminTossSalesManagement />} />
           <Route path="stats" element={<AdminStatistics />} />
           <Route path="settings" element={<AdminSystemSettings />} />
           <Route path="support" element={<AdminSupportInquiries />} />
@@ -292,6 +301,7 @@ function AppContent() {
           <Route path="/auth/callback" element={<AuthCallback />} />
           <Route path="/auth/reset-password" element={<ResetPassword />} />
           <Route path="/payment/callback" element={<PaymentCallback />} />
+          <Route path="/new_pay" element={<NewPayPage />} />
           
           {/* Support Routes */}
           <Route path="/support/notice" element={<NoticePage />} />

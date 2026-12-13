@@ -99,7 +99,8 @@ export default function Footer() {
 
         <div className="mt-10 sm:mt-14 pt-6 border-t border-slate-800/80 flex flex-col sm:flex-row justify-between items-center gap-3 text-[11px] text-slate-500">
           <p>© 2026 {config?.site_name || 'BE ONE: 비원아카데미'}. All rights reserved.</p>
-          <div className="flex gap-5">
+          <div className="flex items-center gap-5">
+            <Link to="/new_pay" className="hover:text-slate-300 transition-colors">테스트결제</Link>
             <Link to="/admin" className="hover:text-slate-300 transition-colors">ADMIN</Link>
           </div>
         </div>
