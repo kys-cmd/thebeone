@@ -30,9 +30,11 @@ import {
 } from "./src/server/courseOgHelper";
 import {
   completeApprovedOrdersAndEnroll,
+  fetchAdminCourseEnrollmentCounts,
   fetchAdminEnrollments,
   fetchEnrichedAdminOrders,
   fetchMemberSyncedData,
+  fetchPublicCourseEnrollmentCounts,
   findOrdersForInicisReturn,
   parseInicisMerchantMeta,
   reconcileApprovedPaymentsAndEnrollments,
@@ -1825,6 +1827,13 @@ async function startServer() {
         return res.status(500).json({ status: "error", message: "Supabase Administrator credentials not configured." });
       }
 
+      // 0. Public aggregate course enrollment counts (zero PII, bypasses client RLS & excludes refunded users)
+      if (action === "get-course-enrollment-counts") {
+        const rawCourseIds = Array.isArray(req.body?.courseIds) ? req.body.courseIds : undefined;
+        const counts = await fetchPublicCourseEnrollmentCounts(supabaseAdmin, rawCourseIds);
+        return res.json({ status: "success", counts });
+      }
+
       // 1. Lesson/course access verification
       if (action === "verify-lesson-access") {
         const { courseId, lessonId, userId } = req.body;
@@ -2579,7 +2588,7 @@ async function startServer() {
           for (const enroll of expiredEnrollments) {
             await supabaseAdmin
               .from("enrollments")
-              .update({ status: "expired" })
+              .update({ status: "expired", is_deleted: true })
               .eq("id", enroll.id);
 
             const { data: communities } = await supabaseAdmin
@@ -2680,8 +2689,17 @@ async function startServer() {
       }
 
       if (action === "admin-get-enrollments") {
-        const enrollments = await fetchAdminEnrollments(supabaseAdmin);
+        const courseIdFilter =
+          typeof req.body?.courseId === "string" && req.body.courseId.trim()
+            ? req.body.courseId.trim()
+            : undefined;
+        const enrollments = await fetchAdminEnrollments(supabaseAdmin, courseIdFilter);
         return res.json({ status: "success", enrollments });
+      }
+
+      if (action === "admin-get-course-enrollment-counts") {
+        const stats = await fetchAdminCourseEnrollmentCounts(supabaseAdmin);
+        return res.json({ status: "success", ...stats });
       }
 
       // 8. ADMIN: 주문정보 PAID 강제 갱신 및 재처리 (Order Reprocess Machine)
@@ -4696,7 +4714,7 @@ async function startServer() {
           // Deactivate
           await supabaseAdmin!
             .from("enrollments")
-            .update({ status: "expired" })
+            .update({ status: "expired", is_deleted: true })
             .eq("id", enroll.id);
 
           // Find associated communities

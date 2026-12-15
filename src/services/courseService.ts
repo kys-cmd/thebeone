@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { safeResponseJson } from '@/lib/safeFetch';
 import { Course } from '@/types';
 
 export function calculateDurationExpiresAt(
@@ -221,6 +222,7 @@ export const courseService = {
     if (existing) {
       // 만약 기존에 등록 정보가 있다면 (삭제되었든, 활성 상태이든) 복구 및 정보 업데이트를 수행합니다.
       const updateData: any = {
+        status: 'active',
         is_deleted: false,
         created_at: nowDate.toISOString() // 등록일 재설정
       };
@@ -240,12 +242,24 @@ export const courseService = {
         }
       }
 
-      const { data: updated, error: updateError } = await supabase
+      let { data: updated, error: updateError } = await supabase
         .from('enrollments')
         .update(updateData)
         .eq('id', existing.id)
         .select()
         .single();
+
+      if (updateError && String(updateError.message || '').toLowerCase().includes('status')) {
+        const { status: _omitStatus, ...fallbackUpdateData } = updateData;
+        const retry = await supabase
+          .from('enrollments')
+          .update(fallbackUpdateData)
+          .eq('id', existing.id)
+          .select()
+          .single();
+        updated = retry.data;
+        updateError = retry.error;
+      }
         
       if (updateError) throw updateError;
       return updated;
@@ -261,15 +275,8 @@ export const courseService = {
     if (courseError) throw courseError;
 
     if (course.category === 'special_offline' && course.max_capacity) {
-      const { count, error: countError } = await supabase
-        .from('enrollments')
-        .select('*', { count: 'exact', head: true })
-        .eq('course_id', courseId)
-        .eq('is_deleted', false);
-
-      if (countError) throw countError;
-      
-      if (count !== null && count >= course.max_capacity) {
+      const counts = await this.getCourseEnrollmentCounts([courseId]);
+      if ((counts[courseId] ?? 0) >= course.max_capacity) {
         throw new Error('정원이 초과되어 신청하실 수 없습니다.');
       }
     }
@@ -301,11 +308,20 @@ export const courseService = {
   },
 
   async unenrollCourse(userId: string, courseId: string) {
-    const { error } = await supabase
+    let { error } = await supabase
       .from('enrollments')
-      .update({ is_deleted: true })
+      .update({ status: 'expired', is_deleted: true })
       .eq('user_id', userId)
       .eq('course_id', courseId);
+
+    if (error && String(error.message || '').toLowerCase().includes('status')) {
+      const retry = await supabase
+        .from('enrollments')
+        .update({ is_deleted: true })
+        .eq('user_id', userId)
+        .eq('course_id', courseId);
+      error = retry.error;
+    }
     
     if (error) throw error;
   },
@@ -336,8 +352,9 @@ export const courseService = {
     if (!data) return [];
     
     const seenCourseIds = new Set<string>();
+    const revokedStatuses = new Set(['expired', 'cancelled', 'canceled', 'refunded']);
     return (data as any[])
-      .filter(item => String(item.status || 'active').toLowerCase() !== 'expired')
+      .filter(item => !revokedStatuses.has(String(item.status || 'active').trim().toLowerCase()))
       .map(item => {
         if (item.course && !seenCourseIds.has(item.course.id)) {
           seenCourseIds.add(item.course.id);
@@ -352,15 +369,59 @@ export const courseService = {
       .filter(Boolean) as Course[];
   },
 
-  async getEnrollmentCount(courseId: string) {
-    const { count, error } = await supabase
+  async getCourseEnrollmentCounts(courseIds: string[]): Promise<Record<string, number>> {
+    const validIds = Array.from(new Set((courseIds || []).filter(Boolean)));
+    if (validIds.length === 0) return {};
+
+    try {
+      const response = await fetch('/api/core-api', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'get-course-enrollment-counts',
+          courseIds: validIds
+        })
+      });
+
+      if (response.ok) {
+        const result = await safeResponseJson(response, null);
+        if (result && result.status === 'success' && result.counts) {
+          return result.counts as Record<string, number>;
+        }
+      }
+    } catch (err) {
+      console.warn('[courseService.getCourseEnrollmentCounts] Fallback to direct query:', err);
+    }
+
+    const { data, error } = await supabase
       .from('enrollments')
-      .select('*', { count: 'exact', head: true })
-      .eq('course_id', courseId)
+      .select('course_id, user_id, status')
+      .in('course_id', validIds)
       .eq('is_deleted', false);
-    
+
     if (error) throw error;
-    return { count };
+    const revokedStatuses = new Set(['expired', 'cancelled', 'canceled', 'refunded']);
+    const usersByCourse = new Map<string, Set<string>>();
+    for (const row of data || []) {
+      const r = row as any;
+      if (!r.course_id || !r.user_id) continue;
+      if (revokedStatuses.has(String(r.status || '').trim().toLowerCase())) continue;
+      if (!usersByCourse.has(r.course_id)) {
+        usersByCourse.set(r.course_id, new Set<string>());
+      }
+      usersByCourse.get(r.course_id)!.add(r.user_id);
+    }
+
+    const counts: Record<string, number> = {};
+    for (const id of validIds) {
+      counts[id] = usersByCourse.get(id)?.size || 0;
+    }
+    return counts;
+  },
+
+  async getEnrollmentCount(courseId: string) {
+    const counts = await this.getCourseEnrollmentCounts([courseId]);
+    return { count: counts[courseId] ?? 0 };
   },
 
   async getRecentEnrollments(limit: number = 5) {
@@ -368,23 +429,36 @@ export const courseService = {
       .from('enrollments')
       .select(`
         id,
+        status,
         created_at,
         course:courses (title),
         profile:profiles (name)
       `)
       .eq('is_deleted', false)
       .order('created_at', { ascending: false })
-      .limit(limit);
+      .limit(limit * 3);
 
     if (error) throw error;
-    return data;
+    const revokedStatuses = new Set(['expired', 'cancelled', 'canceled', 'refunded']);
+    return (data || [])
+      .filter((row: any) => !revokedStatuses.has(String(row.status || '').trim().toLowerCase()))
+      .slice(0, limit);
   },
 
   async getTotalStats() {
-    const { count: enrollmentsCount } = await supabase
+    const { data: enrollmentsRows } = await supabase
       .from('enrollments')
-      .select('*', { count: 'exact', head: true })
+      .select('user_id, course_id, status')
       .eq('is_deleted', false);
+
+    const revokedStatuses = new Set(['expired', 'cancelled', 'canceled', 'refunded']);
+    const seenPairs = new Set<string>();
+    for (const row of enrollmentsRows || []) {
+      if (revokedStatuses.has(String((row as any).status || '').trim().toLowerCase())) continue;
+      if ((row as any).user_id && (row as any).course_id) {
+        seenPairs.add(`${(row as any).user_id}::${(row as any).course_id}`);
+      }
+    }
 
     const { count: usersCount } = await supabase
       .from('profiles')
@@ -392,7 +466,7 @@ export const courseService = {
       .eq('is_deleted', false);
 
     return {
-      enrollmentsCount: enrollmentsCount || 0,
+      enrollmentsCount: seenPairs.size,
       usersCount: usersCount || 0
     };
   }

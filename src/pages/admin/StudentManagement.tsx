@@ -111,59 +111,97 @@ export default function AdminStudentManagement() {
       if (coursesError) throw coursesError;
       setCourses(coursesData || []);
 
-      // 2. Fetch enrollments via backend admin endpoint (auto-reconciles paid orders & bypasses client RLS), with fallback
+      // 2. Fetch enrollments via backend admin endpoint (auto-reconciles & revokes refunded orders + bypasses client RLS), with fallback
       let enrollmentsData: any[] | null = await purchaseService.getAdminEnrollments();
+      const revokedStatuses = new Set(['expired', 'cancelled', 'canceled', 'refunded']);
+
       if (!enrollmentsData) {
-        const { data: fallbackEnrollments, error: enrollError } = await supabase
-          .from('enrollments')
-          .select(`
-            *,
-            profiles (
-              id,
-              name,
-              nickname,
-              email,
-              mobile_phone,
-              phone
-            ),
-            courses (
-              id,
-              title,
-              instructor,
-              start_date,
-              end_date
-            )
-          `)
-          .eq('is_deleted', false)
-          .order('created_at', { ascending: false });
+        const [{ data: fallbackEnrollments, error: enrollError }, { data: ordersData }] = await Promise.all([
+          supabase
+            .from('enrollments')
+            .select(`
+              *,
+              profiles (
+                id,
+                name,
+                nickname,
+                email,
+                mobile_phone,
+                phone
+              ),
+              courses (
+                id,
+                title,
+                instructor,
+                start_date,
+                end_date
+              )
+            `)
+            .eq('is_deleted', false)
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('orders')
+            .select('user_id, course_id, status, is_deleted')
+            .in('status', ['COMPLETED', 'PAID', 'CANCELLED', 'REFUNDED', 'CANCELED', 'completed', 'paid', 'cancelled', 'refunded', 'canceled']),
+        ]);
 
         if (enrollError) throw enrollError;
-        enrollmentsData = fallbackEnrollments || [];
+
+        const activePaidPairs = new Set<string>();
+        const refundedPairs = new Set<string>();
+        for (const ord of ordersData || []) {
+          if (ord.is_deleted === true || !ord.user_id || !ord.course_id) continue;
+          const st = String(ord.status || '').trim().toUpperCase();
+          const pairKey = `${ord.user_id}::${ord.course_id}`;
+          if (st === 'COMPLETED' || st === 'PAID') {
+            activePaidPairs.add(pairKey);
+          } else if (st === 'CANCELLED' || st === 'REFUNDED' || st === 'CANCELED') {
+            refundedPairs.add(pairKey);
+          }
+        }
+
+        enrollmentsData = (fallbackEnrollments || []).filter((e: any) => {
+          if (revokedStatuses.has(String(e.status || '').trim().toLowerCase())) return false;
+          const pairKey = e.user_id && e.course_id ? `${e.user_id}::${e.course_id}` : '';
+          if (pairKey && refundedPairs.has(pairKey) && !activePaidPairs.has(pairKey)) return false;
+          return true;
+        });
       }
 
-      // Map nested properties into flat safe types
-      const mappedEnrollments: StudentEnrollment[] = (enrollmentsData || []).map((e: any) => ({
-        id: e.id,
-        created_at: e.created_at,
-        expires_at: e.expires_at || null,
-        course_id: e.course_id,
-        user_id: e.user_id,
-        profile: e.profiles ? {
-          id: e.profiles.id,
-          name: e.profiles.name || '이름 없음',
-          nickname: e.profiles.nickname || '닉네임 없음',
-          email: e.profiles.email || '',
-          mobile_phone: e.profiles.mobile_phone || '',
-          phone: e.profiles.phone || ''
-        } : null,
-        course: e.courses ? {
-          id: e.courses.id,
-          title: e.courses.title || '알 수 없는 강의',
-          instructor: e.courses.instructor || '미지정',
-          start_date: e.courses.start_date || null,
-          end_date: e.courses.end_date || null
-        } : null
-      }));
+      // Deduplicate and map nested properties into flat safe types
+      const seenPairs = new Set<string>();
+      const mappedEnrollments: StudentEnrollment[] = (enrollmentsData || [])
+        .filter((e: any) => {
+          if (revokedStatuses.has(String(e.status || '').trim().toLowerCase())) return false;
+          if (e.user_id && e.course_id) {
+            const pairKey = `${e.user_id}::${e.course_id}`;
+            if (seenPairs.has(pairKey)) return false;
+            seenPairs.add(pairKey);
+          }
+          return true;
+        })
+        .map((e: any) => ({
+          id: e.id,
+          created_at: e.created_at,
+          expires_at: e.expires_at || null,
+          course_id: e.course_id,
+          user_id: e.user_id,
+          profile: e.profiles ? {
+            id: e.profiles.id,
+            name: e.profiles.name || '이름 없음',
+            nickname: e.profiles.nickname || '닉네임 없음',
+            email: e.profiles.email || '',
+            mobile_phone: e.profiles.mobile_phone || '',
+            phone: e.profiles.phone || ''
+          } : null,
+          course: e.courses ? {
+            id: e.courses.id,
+            title: e.courses.title || '알 수 없는 강의',
+            instructor: e.courses.instructor || '미지정',
+            start_date: e.courses.start_date || null,
+            end_date: e.courses.end_date || null
+          } : null
+        }));
 
       setEnrollments(mappedEnrollments);
 

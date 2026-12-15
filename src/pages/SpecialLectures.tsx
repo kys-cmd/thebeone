@@ -48,15 +48,17 @@ export default function SpecialLectures() {
       
       const filteredCourses = courseData.filter(c => c.category === 'special' || c.category === 'special_online' || c.category === 'special_offline');
       
-      // Fetch enrollment counts for each course
-      const coursesWithCounts = await Promise.all(filteredCourses.map(async (course) => {
-        try {
-          const { count } = await courseService.getEnrollmentCount(course.id);
-          return { ...course, enrolled_count: count || 0 };
-        } catch (e) {
-          console.error('Failed to fetch count for:', course.id, e);
-          return { ...course, enrolled_count: 0 };
-        }
+      // Fetch reconciled enrollment counts in a single batch (bypasses RLS & excludes refunded users)
+      let countsMap: Record<string, number> = {};
+      try {
+        countsMap = await courseService.getCourseEnrollmentCounts(filteredCourses.map(c => c.id));
+      } catch (e) {
+        console.error('Failed to fetch course counts:', e);
+      }
+
+      const coursesWithCounts = filteredCourses.map((course) => ({
+        ...course,
+        enrolled_count: countsMap[course.id] ?? 0
       }));
 
       setCourses(coursesWithCounts);
@@ -137,10 +139,23 @@ function CourseCard({ course, type }: { course: Course, type: 'online' | 'offlin
         </div>
         
         {isClosed ? (
-          <CourseClosedBadge />
+          <>
+            <CourseClosedBadge />
+            {type === 'offline' && ((course.max_capacity && course.max_capacity > 0) || (course.enrolled_count ?? 0) > 0) && (
+              <div className="absolute bottom-3 left-3 bg-slate-900/85 text-white font-bold text-[10px] px-2.5 py-0.5 rounded-full shadow-sm flex items-center tabular-nums">
+                {course.max_capacity && course.max_capacity > 0
+                  ? `모집 인원 ${course.enrolled_count ?? 0}/${course.max_capacity}명`
+                  : `신청 인원 ${course.enrolled_count ?? 0}명`}
+              </div>
+            )}
+          </>
         ) : type === 'offline' ? (
-          <div className="absolute top-3 right-3 bg-slate-900/85 text-white font-bold text-[10px] px-2.5 py-0.5 rounded-full shadow-sm flex items-center">
-            {course.max_capacity ? `모집 인원 ${course.max_capacity}명` : "신청 가능"}
+          <div className="absolute top-3 right-3 bg-slate-900/85 text-white font-bold text-[10px] px-2.5 py-0.5 rounded-full shadow-sm flex items-center tabular-nums">
+            {course.max_capacity && course.max_capacity > 0
+              ? `모집 인원 ${course.enrolled_count ?? 0}/${course.max_capacity}명`
+              : (course.enrolled_count ?? 0) > 0
+                ? `신청 인원 ${course.enrolled_count ?? 0}명`
+                : "신청 가능"}
           </div>
         ) : null}
       </div>

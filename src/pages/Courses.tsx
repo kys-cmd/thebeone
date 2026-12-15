@@ -49,18 +49,19 @@ export default function Courses() {
         cmsService.getBanners('course')
       ]);
       const filtered = courseData.filter(c => c.category === 'regular' || !c.category);
-      const enriched = await Promise.all(
-        filtered.map(async (c) => {
-          if (c.max_capacity && c.max_capacity > 0) {
-            try {
-              const { count } = await courseService.getEnrollmentCount(c.id);
-              return { ...c, enrolled_count: count || 0 };
-            } catch {
-              return c;
-            }
-          }
-          return c;
-        })
+      const capIds = filtered.filter(c => c.max_capacity && c.max_capacity > 0).map(c => c.id);
+      let countsMap: Record<string, number> = {};
+      if (capIds.length > 0) {
+        try {
+          countsMap = await courseService.getCourseEnrollmentCounts(capIds);
+        } catch {
+          countsMap = {};
+        }
+      }
+      const enriched = filtered.map((c) =>
+        c.max_capacity && c.max_capacity > 0
+          ? { ...c, enrolled_count: countsMap[c.id] ?? 0 }
+          : c
       );
       setCourses(enriched);
       setBanners(bannerData);

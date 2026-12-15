@@ -542,11 +542,17 @@ export async function handleCouponMileageAction(params: {
     });
 
     const now = new Date();
+    const revokedStatuses = new Set(["expired", "cancelled", "canceled", "refunded"]);
     const enrollments = (enrollmentsRes.data || [])
-      .filter((enr: any) => memberMap.has(enr.user_id) && courseMap.has(enr.course_id))
+      .filter(
+        (enr: any) =>
+          memberMap.has(enr.user_id) &&
+          courseMap.has(enr.course_id) &&
+          !revokedStatuses.has(String(enr.status || "").trim().toLowerCase())
+      )
       .map((enr: any) => {
         const course = courseMap.get(enr.course_id);
-        let isActive = enr.status !== "expired";
+        let isActive = !revokedStatuses.has(String(enr.status || "").trim().toLowerCase());
         if (isActive) {
           if (enr.expires_at) {
             isActive = new Date(enr.expires_at) > now;

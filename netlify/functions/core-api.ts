@@ -14,9 +14,11 @@ import {
   handleTossPaymentAction,
 } from "../../src/server/tossPaymentHandler";
 import {
+  fetchAdminCourseEnrollmentCounts,
   fetchAdminEnrollments,
   fetchEnrichedAdminOrders,
   fetchMemberSyncedData,
+  fetchPublicCourseEnrollmentCounts,
   reconcileApprovedPaymentsAndEnrollments,
   resolveOrderInicisTidAndMethod,
   safeGrantCourseEnrollment,
@@ -162,6 +164,19 @@ export const handler: Handler = async (event, context) => {
     // Capture caller auth context
     const authHeader = event.headers.authorization || event.headers.Authorization;
     const requestingUser = await getRequestingUser(authHeader);
+
+    // =========================================================================
+    // 0. PUBLIC AGGREGATE COURSE ENROLLMENT COUNTS (Zero PII, RLS-safe)
+    // =========================================================================
+    if (action === "get-course-enrollment-counts") {
+      const rawCourseIds = Array.isArray(body?.courseIds) ? body.courseIds : undefined;
+      const counts = await fetchPublicCourseEnrollmentCounts(supabaseAdmin, rawCourseIds);
+      return {
+        statusCode: 200,
+        headers: responseHeaders,
+        body: JSON.stringify({ status: "success", counts }),
+      };
+    }
 
     // =========================================================================
     // 1. LESSON / COURSE ACCESS VERIFICATION (Available to active session users)
@@ -1234,7 +1249,7 @@ export const handler: Handler = async (event, context) => {
         for (const enroll of expiredEnrollments) {
           await supabaseAdmin
             .from("enrollments")
-            .update({ status: "expired" })
+            .update({ status: "expired", is_deleted: true })
             .eq("id", enroll.id);
 
           const { data: communities } = await supabaseAdmin
@@ -1354,13 +1369,29 @@ export const handler: Handler = async (event, context) => {
     }
 
     if (action === "admin-get-enrollments") {
-      const enrollments = await fetchAdminEnrollments(supabaseAdmin);
+      const courseIdFilter =
+        typeof body.courseId === "string" && body.courseId.trim()
+          ? body.courseId.trim()
+          : undefined;
+      const enrollments = await fetchAdminEnrollments(supabaseAdmin, courseIdFilter);
       return {
         statusCode: 200,
         headers: responseHeaders,
         body: JSON.stringify({
           status: "success",
           enrollments,
+        }),
+      };
+    }
+
+    if (action === "admin-get-course-enrollment-counts") {
+      const stats = await fetchAdminCourseEnrollmentCounts(supabaseAdmin);
+      return {
+        statusCode: 200,
+        headers: responseHeaders,
+        body: JSON.stringify({
+          status: "success",
+          ...stats,
         }),
       };
     }

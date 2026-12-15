@@ -768,8 +768,8 @@ export default function CourseDetail() {
                     {hasRegEnded ? '접수 마감' : '모집 마감'}
                   </Badge>
                 ) : (course.category === 'special_offline' || course.category === 'beone_exclusive_offline') && course.max_capacity ? (
-                  <Badge className="bg-red-600 text-white font-extrabold border-none px-3 py-1 text-xs">
-                    모집 인원 {course.max_capacity}명
+                  <Badge className="bg-red-600 text-white font-extrabold border-none px-3 py-1 text-xs tabular-nums">
+                    모집 인원 {enrolledCount}/{course.max_capacity}명
                   </Badge>
                 ) : (
                   <Badge className="bg-red-600 text-white font-extrabold border-none px-3 py-1 text-xs">
@@ -1261,7 +1261,7 @@ export default function CourseDetail() {
                   {isSoldOut
                     ? (hasRegEnded ? '접수 마감' : '모집 마감')
                     : isOffline && course.max_capacity
-                      ? `모집 인원 ${course.max_capacity}명`
+                      ? `모집 인원 ${enrolledCount}/${course.max_capacity}명`
                       : '지금 바로 신청 가능'}
                 </p>
               </>

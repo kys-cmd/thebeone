@@ -185,7 +185,7 @@ export const purchaseService = {
     throw new Error(result?.message || '결제 및 수강 누락 복구 동기화에 실패했습니다.');
   },
 
-  async getAdminEnrollments(): Promise<any[] | null> {
+  async getAdminEnrollments(courseId?: string): Promise<any[] | null> {
     try {
       const session = (await supabase.auth.getSession()).data.session;
       if (!session?.access_token) return null;
@@ -197,7 +197,8 @@ export const purchaseService = {
           'Authorization': `Bearer ${session.access_token}`
         },
         body: JSON.stringify({
-          action: 'admin-get-enrollments'
+          action: 'admin-get-enrollments',
+          ...(courseId ? { courseId } : {})
         })
       });
 
@@ -209,6 +210,42 @@ export const purchaseService = {
       return null;
     } catch (err) {
       console.warn('[purchaseService.getAdminEnrollments] Fallback to direct query:', err);
+      return null;
+    }
+  },
+
+  async getAdminCourseEnrollmentCounts(): Promise<{
+    counts: Record<string, number>;
+    refundedCounts: Record<string, number>;
+    revokedRefundedEnrollmentsCount?: number;
+  } | null> {
+    try {
+      const session = (await supabase.auth.getSession()).data.session;
+      if (!session?.access_token) return null;
+
+      const response = await fetch('/api/core-api', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({
+          action: 'admin-get-course-enrollment-counts'
+        })
+      });
+
+      if (!response.ok) return null;
+      const result = await safeResponseJson(response, null);
+      if (result && result.status === 'success' && result.counts) {
+        return {
+          counts: result.counts || {},
+          refundedCounts: result.refundedCounts || {},
+          revokedRefundedEnrollmentsCount: Number(result.revokedRefundedEnrollmentsCount || 0)
+        };
+      }
+      return null;
+    } catch (err) {
+      console.warn('[purchaseService.getAdminCourseEnrollmentCounts] Fallback to direct query:', err);
       return null;
     }
   },

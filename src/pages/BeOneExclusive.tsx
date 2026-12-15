@@ -48,15 +48,16 @@ export default function BeOneExclusive() {
       
       const filteredCourses = courseData.filter(c => c.category === 'beone_exclusive' || c.category === 'beone_exclusive_online');
       
-      // Fetch enrollment counts
-      const coursesWithCounts = await Promise.all(filteredCourses.map(async (course) => {
-        try {
-          const { count } = await courseService.getEnrollmentCount(course.id);
-          return { ...course, enrolled_count: count || 0 };
-        } catch (e) {
-          console.error('Failed to fetch count for:', course.id, e);
-          return { ...course, enrolled_count: 0 };
-        }
+      // Fetch reconciled enrollment counts in batch
+      let countsMap: Record<string, number> = {};
+      try {
+        countsMap = await courseService.getCourseEnrollmentCounts(filteredCourses.map(c => c.id));
+      } catch (e) {
+        console.error('Failed to fetch course counts:', e);
+      }
+      const coursesWithCounts = filteredCourses.map((course) => ({
+        ...course,
+        enrolled_count: countsMap[course.id] ?? 0
       }));
 
       setCourses(coursesWithCounts);

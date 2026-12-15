@@ -17,15 +17,18 @@ import { Input } from '@/components/ui/input';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { courseService } from '@/services/courseService';
+import { purchaseService } from '@/services/purchaseService';
 import { supabase } from '@/lib/supabase';
 import { reviewService } from '@/services/reviewService';
 import { Course } from '@/types';
 import { toast } from 'sonner';
 import { CourseClosedBadge, isCourseRegistrationClosed } from '@/components/course/CourseClosedBadge';
 
+const REVOKED_STATUSES = new Set(['expired', 'cancelled', 'canceled', 'refunded']);
+
 export default function AdminCourseManagement() {
   const navigate = useNavigate();
-  const [courses, setCourses] = useState<(Course & { enrolledCount?: number; averageRating?: string })[]>([]);
+  const [courses, setCourses] = useState<(Course & { enrolledCount?: number; refundedCount?: number; averageRating?: string })[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
@@ -36,26 +39,77 @@ export default function AdminCourseManagement() {
       setLoading(true);
       const coursesData = await courseService.getAllCoursesAsAdmin();
       
-      // Fetch enrollments to get exact counts
-      const { data: enrollmentsData, error: enrollmentsError } = await supabase
-        .from('enrollments')
-        .select('course_id')
-        .eq('is_deleted', false);
-        
+      // Fetch reconciled active enrollment counts (auto-revoking & excluding refunded students)
+      const adminCountStats = await purchaseService.getAdminCourseEnrollmentCounts();
+
+      const enrollmentCounts: Record<string, number> = {};
+      const refundedCounts: Record<string, number> = {};
+
+      if (adminCountStats) {
+        Object.assign(enrollmentCounts, adminCountStats.counts);
+        Object.assign(refundedCounts, adminCountStats.refundedCounts);
+      } else {
+        const [{ data: enrollmentsData, error: enrollmentsError }, { data: ordersData }] = await Promise.all([
+          supabase
+            .from('enrollments')
+            .select('course_id, user_id, status')
+            .eq('is_deleted', false),
+          supabase
+            .from('orders')
+            .select('course_id, user_id, status, is_deleted')
+            .in('status', ['COMPLETED', 'PAID', 'CANCELLED', 'REFUNDED', 'CANCELED', 'completed', 'paid', 'cancelled', 'refunded', 'canceled']),
+        ]);
+
+        const activePaidPairs = new Set<string>();
+        const refundedPairs = new Set<string>();
+        for (const ord of ordersData || []) {
+          if (ord.is_deleted === true || !ord.course_id || !ord.user_id) continue;
+          const st = String(ord.status || '').trim().toUpperCase();
+          const pairKey = `${ord.user_id}::${ord.course_id}`;
+          if (st === 'COMPLETED' || st === 'PAID') {
+            activePaidPairs.add(pairKey);
+          } else if (st === 'CANCELLED' || st === 'REFUNDED' || st === 'CANCELED') {
+            refundedPairs.add(pairKey);
+          }
+        }
+
+        const activeUsersByCourse: Record<string, Set<string>> = {};
+        if (!enrollmentsError && enrollmentsData) {
+          enrollmentsData.forEach((item: any) => {
+            if (!item.course_id) return;
+            if (REVOKED_STATUSES.has(String(item.status || '').trim().toLowerCase())) return;
+            const pairKey = item.user_id ? `${item.user_id}::${item.course_id}` : '';
+            if (pairKey && refundedPairs.has(pairKey) && !activePaidPairs.has(pairKey)) return;
+            if (!activeUsersByCourse[item.course_id]) {
+              activeUsersByCourse[item.course_id] = new Set();
+            }
+            activeUsersByCourse[item.course_id].add(item.user_id || String(Math.random()));
+          });
+        }
+
+        Object.entries(activeUsersByCourse).forEach(([cId, userSet]) => {
+          enrollmentCounts[cId] = userSet.size;
+        });
+
+        const refundedUsersByCourse: Record<string, Set<string>> = {};
+        refundedPairs.forEach((pairKey) => {
+          const [uId, cId] = pairKey.split('::');
+          if (!activeUsersByCourse[cId]?.has(uId)) {
+            if (!refundedUsersByCourse[cId]) refundedUsersByCourse[cId] = new Set();
+            refundedUsersByCourse[cId].add(uId);
+          }
+        });
+        Object.entries(refundedUsersByCourse).forEach(([cId, userSet]) => {
+          refundedCounts[cId] = userSet.size;
+        });
+      }
+
       // Fetch reviews
       let reviewsData: any[] = [];
       try {
         reviewsData = await reviewService.getReviews();
       } catch (err) {
         console.error('Error fetching reviews:', err);
-      }
-
-      // Calculate statistics offline
-      const enrollmentCounts: Record<string, number> = {};
-      if (!enrollmentsError && enrollmentsData) {
-        enrollmentsData.forEach((item: any) => {
-          enrollmentCounts[item.course_id] = (enrollmentCounts[item.course_id] || 0) + 1;
-        });
       }
 
       const reviewRatings: Record<string, number[]> = {};
@@ -72,6 +126,7 @@ export default function AdminCourseManagement() {
 
       const enrichedCourses = coursesData.map(course => {
         const enrolledCount = enrollmentCounts[course.id] || 0;
+        const refundedCount = refundedCounts[course.id] || 0;
         const ratings = reviewRatings[course.id];
         let averageRating = '0.0';
         if (ratings && ratings.length > 0) {
@@ -81,6 +136,7 @@ export default function AdminCourseManagement() {
         return {
           ...course,
           enrolledCount,
+          refundedCount,
           averageRating
         };
       });
@@ -220,7 +276,12 @@ export default function AdminCourseManagement() {
                         <div className="flex flex-wrap items-center gap-6 mt-4">
                           <div className="flex items-center gap-1.5 text-sm text-gray-600">
                             <Users className="w-4 h-4" />
-                            {course.enrolledCount ?? 0}명 결제 완료
+                            <span>{course.enrolledCount ?? 0}명 수강 등록</span>
+                            {(course.refundedCount ?? 0) > 0 && (
+                              <span className="text-xs text-gray-400">
+                                (환불 {course.refundedCount}명 제외)
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-1.5 text-sm text-gray-600">
                             <Star className="w-4 h-4 text-yellow-400 fill-yellow-400" />

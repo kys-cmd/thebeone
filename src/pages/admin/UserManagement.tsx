@@ -334,13 +334,21 @@ export default function AdminUserManagement() {
       // Fetch all valid enrollments in single query to calculate actual enrolled courses count without N+1 requests
       const { data: enrollsentData, error: enrollError } = await supabase
         .from('enrollments')
-        .select('user_id, expires_at')
+        .select('user_id, course_id, status, expires_at')
         .eq('is_deleted', false);
 
       const enrollmentCounts: Record<string, number> = {};
       if (!enrollError && enrollsentData) {
         const now = new Date();
+        const revokedStatuses = new Set(['expired', 'cancelled', 'canceled', 'refunded']);
+        const seenUserCourses = new Set<string>();
         enrollsentData.forEach((item: any) => {
+          if (revokedStatuses.has(String(item.status || '').trim().toLowerCase())) return;
+          if (item.user_id && item.course_id) {
+            const pairKey = `${item.user_id}::${item.course_id}`;
+            if (seenUserCourses.has(pairKey)) return;
+            seenUserCourses.add(pairKey);
+          }
           if (!item.expires_at || new Date(item.expires_at) > now) {
             enrollmentCounts[item.user_id] = (enrollmentCounts[item.user_id] || 0) + 1;
           }

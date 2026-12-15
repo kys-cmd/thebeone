@@ -79,18 +79,28 @@ export default function Home() {
           courseService.getCourses()
             .then(async (data) => {
               const rawCourses = data || [];
-              const enriched = await Promise.all(
-                rawCourses.map(async (c) => {
-                  if (c.max_capacity && c.max_capacity > 0) {
-                    try {
-                      const { count } = await courseService.getEnrollmentCount(c.id);
-                      return { ...c, enrolled_count: count || 0 };
-                    } catch {
-                      return c;
-                    }
-                  }
-                  return c;
-                })
+              const countTargetIds = rawCourses
+                .filter(
+                  (c) =>
+                    (c.max_capacity && c.max_capacity > 0) ||
+                    c.category === 'special' ||
+                    c.category === 'special_offline'
+                )
+                .map((c) => c.id);
+
+              let countsMap: Record<string, number> = {};
+              if (countTargetIds.length > 0) {
+                try {
+                  countsMap = await courseService.getCourseEnrollmentCounts(countTargetIds);
+                } catch {
+                  countsMap = {};
+                }
+              }
+
+              const enriched = rawCourses.map((c) =>
+                countTargetIds.includes(c.id)
+                  ? { ...c, enrolled_count: countsMap[c.id] ?? 0 }
+                  : c
               );
               setCourses(enriched);
             })
@@ -198,6 +208,7 @@ export default function Home() {
     date: c.start_date ? new Date(c.start_date).toLocaleDateString('ko-KR') : '일정 예정',
     thumbnail: c.thumbnail || 'https://images.unsplash.com/photo-1505373877841-8d25f7d46678?auto=format&fit=crop&q=80&w=800',
     seats: c.max_capacity || 0,
+    enrolledCount: c.enrolled_count ?? 0,
     price: c.price || 0,
     discount_price: c.discount_price,
     is_free: c.is_free,
@@ -550,9 +561,11 @@ function CourseSection({ title, subtitle, items, type = 'regular', moreLink = '/
                     <Play className="w-4 h-4 text-purple-600 fill-current" />
                   </div>
                 )}
-                {item.seats && item.seats > 0 ? (
-                  <Badge className="absolute bottom-3 left-3 bg-slate-900/85 backdrop-blur-xs text-white font-bold px-2.5 py-0.5 rounded-full border-none text-[11px]">
-                    모집 인원 {item.seats}명
+                {(item.seats && item.seats > 0) || (type === 'offline' && (item.enrolledCount ?? 0) > 0) ? (
+                  <Badge className="absolute bottom-3 left-3 bg-slate-900/85 backdrop-blur-xs text-white font-bold px-2.5 py-0.5 rounded-full border-none text-[11px] tabular-nums">
+                    {item.seats && item.seats > 0
+                      ? `모집 인원 ${item.enrolledCount ?? 0}/${item.seats}명`
+                      : `신청 인원 ${item.enrolledCount ?? 0}명`}
                   </Badge>
                 ) : null}
               </div>

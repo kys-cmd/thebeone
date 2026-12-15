@@ -64,6 +64,7 @@ import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { extractVimeoId } from "@/lib/vimeo";
 import { courseService } from "@/services/courseService";
+import { purchaseService } from "@/services/purchaseService";
 import { storageService } from "@/services/storageService";
 import { instructorService, Instructor } from "@/services/instructorService";
 import { useAuthStore } from "@/store/useAuthStore";
@@ -257,28 +258,68 @@ export default function AdminCourseEditor() {
     if (!id || id === 'new') return;
     setIsLoadingStudents(true);
     try {
-      const { data, error } = await supabase
-        .from('enrollments')
-        .select(`
-          id,
-          user_id,
-          created_at,
-          expires_at,
-          profiles:profiles (
+      const adminEnrollments = await purchaseService.getAdminEnrollments(id);
+      if (adminEnrollments) {
+        setEnrolledStudents(adminEnrollments);
+        return;
+      }
+
+      const revokedStatuses = new Set(['expired', 'cancelled', 'canceled', 'refunded']);
+      const [{ data, error }, { data: ordersData }] = await Promise.all([
+        supabase
+          .from('enrollments')
+          .select(`
             id,
-            name,
-            nickname,
-            email,
-            mobile_phone,
-            phone,
-            role
-          )
-        `)
-        .eq('course_id', id)
-        .eq('is_deleted', false);
+            user_id,
+            status,
+            created_at,
+            expires_at,
+            profiles:profiles (
+              id,
+              name,
+              nickname,
+              email,
+              mobile_phone,
+              phone,
+              role
+            )
+          `)
+          .eq('course_id', id)
+          .eq('is_deleted', false),
+        supabase
+          .from('orders')
+          .select('user_id, status, is_deleted')
+          .eq('course_id', id)
+          .in('status', ['COMPLETED', 'PAID', 'CANCELLED', 'REFUNDED', 'CANCELED', 'completed', 'paid', 'cancelled', 'refunded', 'canceled']),
+      ]);
 
       if (error) throw error;
-      setEnrolledStudents(data || []);
+
+      const activePaidUsers = new Set<string>();
+      const refundedUsers = new Set<string>();
+      for (const ord of ordersData || []) {
+        if (ord.is_deleted === true || !ord.user_id) continue;
+        const st = String(ord.status || '').trim().toUpperCase();
+        if (st === 'COMPLETED' || st === 'PAID') {
+          activePaidUsers.add(ord.user_id);
+        } else if (st === 'CANCELLED' || st === 'REFUNDED' || st === 'CANCELED') {
+          refundedUsers.add(ord.user_id);
+        }
+      }
+
+      const seenUsers = new Set<string>();
+      const filtered = (data || []).filter((item: any) => {
+        if (revokedStatuses.has(String(item.status || '').trim().toLowerCase())) return false;
+        if (item.user_id && refundedUsers.has(item.user_id) && !activePaidUsers.has(item.user_id)) {
+          return false;
+        }
+        if (item.user_id) {
+          if (seenUsers.has(item.user_id)) return false;
+          seenUsers.add(item.user_id);
+        }
+        return true;
+      });
+      setEnrolledStudents(filtered);
     } catch (error) {
       console.error('Error loading enrolled students:', error);
       toast.error('수강생 목록을 불러오는 중 오류가 발생했습니다.');

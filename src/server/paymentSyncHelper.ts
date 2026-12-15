@@ -32,6 +32,18 @@ export interface MerchantCallbackMeta {
 export interface ReconciliationSummary {
   recoveredOrdersCount: number;
   backfilledEnrollmentsCount: number;
+  revokedRefundedEnrollmentsCount?: number;
+}
+
+const REVOKED_ENROLLMENT_STATUSES = new Set([
+  "expired",
+  "cancelled",
+  "canceled",
+  "refunded",
+]);
+
+export function isRevokedEnrollmentStatus(status?: string | null): boolean {
+  return REVOKED_ENROLLMENT_STATUSES.has(String(status || "").trim().toLowerCase());
 }
 
 /**
@@ -702,7 +714,8 @@ export async function safeGrantCourseEnrollment(
 }
 
 /**
- * Safely revoke course enrollment without failing on non-existent `enrollments.updated_at`.
+ * Safely revoke course enrollment (setting both `status: "expired"` and `is_deleted: true`
+ * when supported by schema) and remove linked community memberships.
  */
 export async function safeRevokeCourseEnrollment(
   supabaseAdmin: SupabaseClient,
@@ -711,18 +724,40 @@ export async function safeRevokeCourseEnrollment(
 ): Promise<void> {
   if (!userId || !courseId) return;
 
-  const { error } = await supabaseAdmin
-    .from("enrollments")
-    .update({ status: "expired" })
-    .eq("user_id", userId)
-    .eq("course_id", courseId);
+  const revokeCandidates: Record<string, any>[] = [
+    { status: "expired", is_deleted: true },
+    { is_deleted: true },
+    { status: "expired" },
+  ];
 
-  if (error && isMissingColumnError(error)) {
-    await supabaseAdmin
+  for (const patch of revokeCandidates) {
+    const { error } = await supabaseAdmin
       .from("enrollments")
-      .update({ is_deleted: true })
+      .update(patch)
       .eq("user_id", userId)
       .eq("course_id", courseId);
+    if (!error) break;
+    if (!isMissingColumnError(error)) break;
+  }
+
+  // Best-effort revoke on optional `course_enrollments` table if present
+  try {
+    const ceCandidates: Record<string, any>[] = [
+      { status: "expired", is_deleted: true },
+      { status: "expired" },
+      { is_deleted: true },
+    ];
+    for (const patch of ceCandidates) {
+      const { error } = await supabaseAdmin
+        .from("course_enrollments")
+        .update(patch)
+        .eq("user_id", userId)
+        .eq("course_id", courseId);
+      if (!error) break;
+      if (!isMissingColumnError(error)) break;
+    }
+  } catch {
+    // ignore if optional table does not exist
   }
 
   const { data: communities } = await supabaseAdmin
@@ -1321,11 +1356,209 @@ export function extractPgApprovalFields(rawObj: Record<string, any> | null | und
 let lastGlobalReconcileMs = 0;
 
 /**
+ * Automatically revoke any active `enrollments` whose orders have been refunded/cancelled
+ * (`CANCELLED`, `REFUNDED`, `CANCELED`) when no active paid order (`PAID`, `COMPLETED`) exists
+ * for the same `(user_id, course_id)`. Also normalizes legacy half-revoked rows (`status='expired'`
+ * with `is_deleted=false`) so every count/roster query stays accurate.
+ */
+export async function reconcileRefundedCourseEnrollments(
+  supabaseAdmin: SupabaseClient,
+  options?: { targetUserId?: string }
+): Promise<number> {
+  let revokedCount = 0;
+
+  try {
+    let enrollQuery = supabaseAdmin
+      .from("enrollments")
+      .select("id, user_id, course_id, status, is_deleted, created_at")
+      .eq("is_deleted", false)
+      .limit(5000);
+
+    if (options?.targetUserId) {
+      enrollQuery = enrollQuery.eq("user_id", options.targetUserId);
+    }
+
+    let { data: nonDeletedEnrollments, error: enrollErr } = await enrollQuery;
+    if (enrollErr && isMissingColumnError(enrollErr)) {
+      let fallbackQuery = supabaseAdmin
+        .from("enrollments")
+        .select("id, user_id, course_id, status, created_at")
+        .limit(5000);
+      if (options?.targetUserId) {
+        fallbackQuery = fallbackQuery.eq("user_id", options.targetUserId);
+      }
+      const fallbackRes = await fallbackQuery;
+      nonDeletedEnrollments = (fallbackRes.data || []).map((r: any) => ({
+        ...r,
+        is_deleted: false,
+      }));
+      enrollErr = fallbackRes.error;
+    }
+
+    if (enrollErr || !nonDeletedEnrollments || nonDeletedEnrollments.length === 0) {
+      return 0;
+    }
+
+    // 1) Clean up rows that already have a revoked/expired status while still `is_deleted = false`
+    const legacyRevokedPairs = new Set<string>();
+    const activeEnrollmentsByPair = new Map<string, any[]>();
+
+    for (const enr of nonDeletedEnrollments) {
+      if (!enr.user_id || !enr.course_id) continue;
+      const pairKey = `${enr.user_id}::${enr.course_id}`;
+      if (isRevokedEnrollmentStatus(enr.status)) {
+        legacyRevokedPairs.add(pairKey);
+      } else {
+        if (!activeEnrollmentsByPair.has(pairKey)) {
+          activeEnrollmentsByPair.set(pairKey, []);
+        }
+        activeEnrollmentsByPair.get(pairKey)!.push(enr);
+      }
+    }
+
+    for (const pairKey of legacyRevokedPairs) {
+      if (activeEnrollmentsByPair.has(pairKey)) {
+        // Keep only if another active row exists; otherwise safeRevoke would touch it, so handle row-level cleanup only
+        const dupRevokedIds = nonDeletedEnrollments
+          .filter(
+            (r: any) =>
+              `${r.user_id}::${r.course_id}` === pairKey &&
+              isRevokedEnrollmentStatus(r.status)
+          )
+          .map((r: any) => r.id)
+          .filter(Boolean);
+        if (dupRevokedIds.length > 0) {
+          await supabaseAdmin
+            .from("enrollments")
+            .update({ is_deleted: true })
+            .in("id", dupRevokedIds);
+        }
+        continue;
+      }
+      const [uId, cId] = pairKey.split("::");
+      await safeRevokeCourseEnrollment(supabaseAdmin, uId, cId);
+      revokedCount++;
+    }
+
+    if (activeEnrollmentsByPair.size === 0) {
+      return revokedCount;
+    }
+
+    // 2) Cross-check active enrollments against refunded/cancelled orders
+    let refundedOrdersQuery = supabaseAdmin
+      .from("orders")
+      .select("id, user_id, course_id, status, is_deleted, created_at, updated_at")
+      .in("status", ["CANCELLED", "REFUNDED", "CANCELED", "cancelled", "refunded", "canceled"])
+      .order("created_at", { ascending: false })
+      .limit(2000);
+
+    if (options?.targetUserId) {
+      refundedOrdersQuery = refundedOrdersQuery.eq("user_id", options.targetUserId);
+    }
+
+    const primaryRefundRes = await refundedOrdersQuery;
+    let refundedOrders: any[] = primaryRefundRes.data || [];
+    let refundErr: any = primaryRefundRes.error;
+    if (refundErr && isMissingColumnError(refundErr)) {
+      let fallbackRefQuery = supabaseAdmin
+        .from("orders")
+        .select("id, user_id, course_id, status, created_at")
+        .in("status", ["CANCELLED", "REFUNDED", "CANCELED", "cancelled", "refunded", "canceled"])
+        .order("created_at", { ascending: false })
+        .limit(2000);
+      if (options?.targetUserId) {
+        fallbackRefQuery = fallbackRefQuery.eq("user_id", options.targetUserId);
+      }
+      const fallbackRes = await fallbackRefQuery;
+      refundedOrders = fallbackRes.data || [];
+      refundErr = fallbackRes.error;
+    }
+
+    if (refundErr || !refundedOrders || refundedOrders.length === 0) {
+      return revokedCount;
+    }
+
+    const latestRefundByPair = new Map<string, { updatedAtMs: number | null; createdAtMs: number }>();
+    const candidateUserIds = new Set<string>();
+
+    for (const ord of refundedOrders) {
+      if (ord.is_deleted === true) continue;
+      if (!ord.user_id || !ord.course_id) continue;
+      const pairKey = `${ord.user_id}::${ord.course_id}`;
+      if (!activeEnrollmentsByPair.has(pairKey)) continue;
+
+      candidateUserIds.add(ord.user_id);
+      const createdAtMs = ord.created_at ? new Date(ord.created_at).getTime() : 0;
+      const updatedAtMs = ord.updated_at ? new Date(ord.updated_at).getTime() : null;
+      const prev = latestRefundByPair.get(pairKey);
+      const safeCreated = Number.isFinite(createdAtMs) ? createdAtMs : 0;
+      const safeUpdated = updatedAtMs !== null && Number.isFinite(updatedAtMs) ? updatedAtMs : null;
+
+      if (
+        !prev ||
+        (safeUpdated ?? safeCreated) > (prev.updatedAtMs ?? prev.createdAtMs)
+      ) {
+        latestRefundByPair.set(pairKey, {
+          updatedAtMs: safeUpdated,
+          createdAtMs: safeCreated,
+        });
+      }
+    }
+
+    if (latestRefundByPair.size === 0) {
+      return revokedCount;
+    }
+
+    // Check if any of these users also have an active PAID/COMPLETED order for the same course
+    const activePaidPairs = new Set<string>();
+    const userIdList = Array.from(candidateUserIds);
+    for (let i = 0; i < userIdList.length; i += 150) {
+      const chunk = userIdList.slice(i, i + 150);
+      const { data: paidOrders } = await supabaseAdmin
+        .from("orders")
+        .select("user_id, course_id, status, is_deleted")
+        .in("user_id", chunk)
+        .in("status", ["COMPLETED", "PAID", "completed", "paid"]);
+
+      for (const pOrd of paidOrders || []) {
+        if (pOrd.is_deleted === true) continue;
+        if (pOrd.user_id && pOrd.course_id) {
+          activePaidPairs.add(`${pOrd.user_id}::${pOrd.course_id}`);
+        }
+      }
+    }
+
+    for (const [pairKey, refundMeta] of latestRefundByPair.entries()) {
+      if (activePaidPairs.has(pairKey)) continue;
+
+      // If admin explicitly re-enrolled the student *after* the refund updated_at timestamp, respect the manual grant
+      if (refundMeta.updatedAtMs !== null) {
+        const pairEnrollments = activeEnrollmentsByPair.get(pairKey) || [];
+        const hasPostRefundManualGrant = pairEnrollments.some((enr) => {
+          const enrMs = enr.created_at ? new Date(enr.created_at).getTime() : 0;
+          return Number.isFinite(enrMs) && enrMs > refundMeta.updatedAtMs! + 60_000;
+        });
+        if (hasPostRefundManualGrant) continue;
+      }
+
+      const [uId, cId] = pairKey.split("::");
+      await safeRevokeCourseEnrollment(supabaseAdmin, uId, cId);
+      revokedCount++;
+    }
+  } catch (e: any) {
+    console.warn("[reconcileRefundedCourseEnrollments] Warning:", e?.message || e);
+  }
+
+  return revokedCount;
+}
+
+/**
  * Self-Healing Reconciliation Engine:
  * 1) Recovers stuck `PENDING` or unlinked orders that have a verified KG Inicis S2S final approval
  *    (with no NetCancel or Refund) in `payment_logs` or `payment_api_logs`.
  * 2) Backfills missing `enrollments` rows for any `COMPLETED` / `PAID` orders where 0 enrollment rows exist
  *    (never overwrites manually revoked or expired enrollments).
+ * 3) Automatically revokes active `enrollments` for refunded/cancelled orders (`CANCELLED` / `REFUNDED`).
  */
 export async function reconcileApprovedPaymentsAndEnrollments(
   supabaseAdmin: SupabaseClient,
@@ -1333,7 +1566,7 @@ export async function reconcileApprovedPaymentsAndEnrollments(
 ): Promise<ReconciliationSummary> {
   const nowMs = Date.now();
   if (!options?.targetUserId && !options?.force && nowMs - lastGlobalReconcileMs < 15_000) {
-    return { recoveredOrdersCount: 0, backfilledEnrollmentsCount: 0 };
+    return { recoveredOrdersCount: 0, backfilledEnrollmentsCount: 0, revokedRefundedEnrollmentsCount: 0 };
   }
   if (!options?.targetUserId) {
     lastGlobalReconcileMs = nowMs;
@@ -1341,6 +1574,7 @@ export async function reconcileApprovedPaymentsAndEnrollments(
 
   let recoveredOrdersCount = 0;
   let backfilledEnrollmentsCount = 0;
+  let revokedRefundedEnrollmentsCount = 0;
 
   try {
     // --- STEP 1: Recover stuck PENDING / unlinked Inicis-approved orders (Global or User-scoped) ---
@@ -1559,11 +1793,19 @@ export async function reconcileApprovedPaymentsAndEnrollments(
         }
       }
     }
+    // --- STEP 3: Auto-revoke enrollments for refunded / cancelled orders ---
+    revokedRefundedEnrollmentsCount = await reconcileRefundedCourseEnrollments(supabaseAdmin, {
+      targetUserId: options?.targetUserId,
+    });
   } catch (reconcileErr: any) {
     console.warn("[reconcileApprovedPaymentsAndEnrollments] Warning:", reconcileErr?.message || reconcileErr);
   }
 
-  return { recoveredOrdersCount, backfilledEnrollmentsCount };
+  return {
+    recoveredOrdersCount,
+    backfilledEnrollmentsCount,
+    revokedRefundedEnrollmentsCount,
+  };
 }
 
 /**
@@ -1834,24 +2076,50 @@ export async function resolveOrderInicisTidAndMethod(
 }
 
 /**
- * Fetch all active enrollments with profiles and courses via `supabaseAdmin` (bypassing client RLS for `StudentManagement.tsx`).
+ * Fetch all active enrollments with profiles and courses via `supabaseAdmin` (bypassing client RLS for `StudentManagement.tsx` & `CourseEditor.tsx`).
+ * Always reconciles refunded orders so refunded students are automatically unenrolled before returning the roster.
  */
-export async function fetchAdminEnrollments(supabaseAdmin: SupabaseClient): Promise<any[]> {
+export async function fetchAdminEnrollments(
+  supabaseAdmin: SupabaseClient,
+  courseIdFilter?: string
+): Promise<any[]> {
   await reconcileApprovedPaymentsAndEnrollments(supabaseAdmin);
+  await reconcileRefundedCourseEnrollments(supabaseAdmin);
 
-  const { data: enrollments, error } = await supabaseAdmin
+  let enrollQuery = supabaseAdmin
     .from("enrollments")
     .select("*")
     .eq("is_deleted", false)
     .order("created_at", { ascending: false });
+
+  if (courseIdFilter) {
+    enrollQuery = enrollQuery.eq("course_id", courseIdFilter);
+  }
+
+  const { data: enrollments, error } = await enrollQuery;
 
   if (error) {
     throw new Error(error.message);
   }
   if (!enrollments || enrollments.length === 0) return [];
 
-  const userIds = Array.from(new Set(enrollments.map((e: any) => e.user_id).filter(Boolean)));
-  const courseIds = Array.from(new Set(enrollments.map((e: any) => e.course_id).filter(Boolean)));
+  // Filter out revoked/expired rows and deduplicate per (user_id, course_id)
+  const seenPairs = new Set<string>();
+  const activeUniqueEnrollments: any[] = [];
+  for (const e of enrollments) {
+    if (isRevokedEnrollmentStatus(e.status)) continue;
+    if (e.user_id && e.course_id) {
+      const pairKey = `${e.user_id}::${e.course_id}`;
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+    }
+    activeUniqueEnrollments.push(e);
+  }
+
+  if (activeUniqueEnrollments.length === 0) return [];
+
+  const userIds = Array.from(new Set(activeUniqueEnrollments.map((e: any) => e.user_id).filter(Boolean)));
+  const courseIds = Array.from(new Set(activeUniqueEnrollments.map((e: any) => e.course_id).filter(Boolean)));
 
   const [profilesRes, coursesRes] = await Promise.all([
     userIds.length > 0
@@ -1868,32 +2136,262 @@ export async function fetchAdminEnrollments(supabaseAdmin: SupabaseClient): Prom
   const profilesMap = new Map((profilesRes.data || []).map((p: any) => [p.id, p]));
   const coursesMap = new Map((coursesRes.data || []).map((c: any) => [c.id, c]));
 
-  return enrollments
-    .filter((e: any) => e.status !== "expired")
-    .map((e: any) => {
-      const p = profilesMap.get(e.user_id);
-      const c = coursesMap.get(e.course_id);
-      return {
-        id: e.id,
-        user_id: e.user_id,
-        course_id: e.course_id,
-        created_at: e.created_at,
-        expires_at: e.expires_at ?? null,
-        status: e.status || "active",
-        profiles: p
-          ? {
-              id: p.id,
-              name: p.name || p.full_name || "익명",
-              nickname: p.nickname || "",
-              email: p.email || "",
-              mobile_phone: p.mobile_phone || "",
-              phone: p.phone || "",
-              role: p.role || "user",
-            }
-          : null,
-        courses: c || null,
-      };
-    });
+  return activeUniqueEnrollments.map((e: any) => {
+    const p = profilesMap.get(e.user_id);
+    const c = coursesMap.get(e.course_id);
+    return {
+      id: e.id,
+      user_id: e.user_id,
+      course_id: e.course_id,
+      created_at: e.created_at,
+      expires_at: e.expires_at ?? null,
+      status: e.status || "active",
+      profiles: p
+        ? {
+            id: p.id,
+            name: p.name || p.full_name || "익명",
+            nickname: p.nickname || "",
+            email: p.email || "",
+            mobile_phone: p.mobile_phone || "",
+            phone: p.phone || "",
+            role: p.role || "user",
+          }
+        : null,
+      courses: c || null,
+    };
+  });
+}
+
+/**
+ * Fetch exact active enrolled student counts per course (excluding refunded/cancelled/expired users
+ * and deduplicating per user_id), plus refunded student counts for CourseManagement display.
+ */
+export async function fetchAdminCourseEnrollmentCounts(
+  supabaseAdmin: SupabaseClient
+): Promise<{
+  counts: Record<string, number>;
+  refundedCounts: Record<string, number>;
+  revokedRefundedEnrollmentsCount: number;
+}> {
+  const recon = await reconcileApprovedPaymentsAndEnrollments(supabaseAdmin);
+  const directRevoked = await reconcileRefundedCourseEnrollments(supabaseAdmin);
+
+  const [{ data: enrollments, error: enrollErr }, { data: ordersData }] = await Promise.all([
+    supabaseAdmin
+      .from("enrollments")
+      .select("course_id, user_id, status, is_deleted")
+      .eq("is_deleted", false)
+      .limit(10000),
+    supabaseAdmin
+      .from("orders")
+      .select("course_id, user_id, status, is_deleted")
+      .in("status", [
+        "COMPLETED",
+        "PAID",
+        "CANCELLED",
+        "REFUNDED",
+        "CANCELED",
+        "completed",
+        "paid",
+        "cancelled",
+        "refunded",
+        "canceled",
+      ])
+      .limit(10000),
+  ]);
+
+  if (enrollErr) {
+    throw new Error(enrollErr.message);
+  }
+
+  const activeUsersByCourse = new Map<string, Set<string>>();
+  for (const enr of enrollments || []) {
+    if (!enr.course_id || !enr.user_id) continue;
+    if (isRevokedEnrollmentStatus(enr.status)) continue;
+    if (!activeUsersByCourse.has(enr.course_id)) {
+      activeUsersByCourse.set(enr.course_id, new Set<string>());
+    }
+    activeUsersByCourse.get(enr.course_id)!.add(enr.user_id);
+  }
+
+  const refundedUsersByCourse = new Map<string, Set<string>>();
+  for (const ord of ordersData || []) {
+    if (ord.is_deleted === true) continue;
+    if (!ord.course_id || !ord.user_id) continue;
+    const s = String(ord.status || "").trim().toUpperCase();
+    if (s === "CANCELLED" || s === "REFUNDED" || s === "CANCELED") {
+      // Only count as excluded refunded user if they are not currently actively enrolled
+      if (!activeUsersByCourse.get(ord.course_id)?.has(ord.user_id)) {
+        if (!refundedUsersByCourse.has(ord.course_id)) {
+          refundedUsersByCourse.set(ord.course_id, new Set<string>());
+        }
+        refundedUsersByCourse.get(ord.course_id)!.add(ord.user_id);
+      }
+    }
+  }
+
+  const counts: Record<string, number> = {};
+  for (const [courseId, userSet] of activeUsersByCourse.entries()) {
+    counts[courseId] = userSet.size;
+  }
+
+  const refundedCounts: Record<string, number> = {};
+  for (const [courseId, userSet] of refundedUsersByCourse.entries()) {
+    refundedCounts[courseId] = userSet.size;
+  }
+
+  return {
+    counts,
+    refundedCounts,
+    revokedRefundedEnrollmentsCount:
+      (recon.revokedRefundedEnrollmentsCount || 0) + directRevoked,
+  };
+}
+
+let lastPublicRefundReconcileMs = 0;
+
+/**
+ * Public-safe aggregate active enrollment count per course (returns strictly integer counts, zero PII).
+ * Bypasses client RLS via `supabaseAdmin` and excludes revoked/expired/refunded enrollments so
+ * offline special lecture cards and capacity badges always reflect real registered students.
+ */
+export async function fetchPublicCourseEnrollmentCounts(
+  supabaseAdmin: SupabaseClient,
+  courseIds?: string[]
+): Promise<Record<string, number>> {
+  const validCourseIds = Array.isArray(courseIds)
+    ? Array.from(
+        new Set(
+          courseIds
+            .filter((id): id is string => typeof id === "string")
+            .map((id) => id.trim())
+            .filter((id) => id.length > 0 && id.length <= 100)
+        )
+      ).slice(0, 200)
+    : [];
+
+  if (Array.isArray(courseIds) && validCourseIds.length === 0) {
+    return {};
+  }
+
+  const nowMs = Date.now();
+  if (nowMs - lastPublicRefundReconcileMs >= 10_000) {
+    lastPublicRefundReconcileMs = nowMs;
+    await reconcileRefundedCourseEnrollments(supabaseAdmin);
+  }
+
+  let enrollQuery = supabaseAdmin
+    .from("enrollments")
+    .select("course_id, user_id, status, is_deleted, created_at")
+    .eq("is_deleted", false)
+    .limit(10000);
+
+  let ordersQuery = supabaseAdmin
+    .from("orders")
+    .select("course_id, user_id, status, is_deleted, created_at, updated_at")
+    .in("status", [
+      "COMPLETED",
+      "PAID",
+      "CANCELLED",
+      "REFUNDED",
+      "CANCELED",
+      "completed",
+      "paid",
+      "cancelled",
+      "refunded",
+      "canceled",
+    ])
+    .limit(10000);
+
+  if (validCourseIds.length > 0) {
+    enrollQuery = enrollQuery.in("course_id", validCourseIds);
+    ordersQuery = ordersQuery.in("course_id", validCourseIds);
+  }
+
+  const [{ data: enrollments, error: enrollErr }, ordersRes] = await Promise.all([
+    enrollQuery,
+    ordersQuery,
+  ]);
+
+  if (enrollErr) {
+    throw new Error(enrollErr.message);
+  }
+
+  let ordersData: any[] = ordersRes.data || [];
+  if (ordersRes.error && isMissingColumnError(ordersRes.error)) {
+    let fallbackOrdQuery = supabaseAdmin
+      .from("orders")
+      .select("course_id, user_id, status, created_at")
+      .in("status", [
+        "COMPLETED",
+        "PAID",
+        "CANCELLED",
+        "REFUNDED",
+        "CANCELED",
+        "completed",
+        "paid",
+        "cancelled",
+        "refunded",
+        "canceled",
+      ])
+      .limit(10000);
+    if (validCourseIds.length > 0) {
+      fallbackOrdQuery = fallbackOrdQuery.in("course_id", validCourseIds);
+    }
+    const fallbackRes = await fallbackOrdQuery;
+    ordersData = fallbackRes.data || [];
+  }
+
+  const activePaidPairs = new Set<string>();
+  const latestRefundByPair = new Map<string, number | null>();
+
+  for (const ord of ordersData || []) {
+    if (ord.is_deleted === true || !ord.course_id || !ord.user_id) continue;
+    const s = String(ord.status || "").trim().toUpperCase();
+    const pairKey = `${ord.user_id}::${ord.course_id}`;
+    if (s === "COMPLETED" || s === "PAID") {
+      activePaidPairs.add(pairKey);
+    } else if (s === "CANCELLED" || s === "REFUNDED" || s === "CANCELED") {
+      const updatedMs = ord.updated_at ? new Date(ord.updated_at).getTime() : null;
+      const safeUpdated = updatedMs !== null && Number.isFinite(updatedMs) ? updatedMs : null;
+      const prev = latestRefundByPair.get(pairKey);
+      if (prev === undefined || (safeUpdated ?? 0) > (prev ?? 0)) {
+        latestRefundByPair.set(pairKey, safeUpdated);
+      }
+    }
+  }
+
+  const activeUsersByCourse = new Map<string, Set<string>>();
+  for (const enr of enrollments || []) {
+    if (!enr.course_id || !enr.user_id) continue;
+    if (isRevokedEnrollmentStatus(enr.status)) continue;
+
+    const pairKey = `${enr.user_id}::${enr.course_id}`;
+    if (latestRefundByPair.has(pairKey) && !activePaidPairs.has(pairKey)) {
+      const refundUpdatedMs = latestRefundByPair.get(pairKey) ?? null;
+      const enrCreatedMs = enr.created_at ? new Date(enr.created_at).getTime() : 0;
+      const isPostRefundGrant =
+        refundUpdatedMs !== null &&
+        Number.isFinite(enrCreatedMs) &&
+        enrCreatedMs > refundUpdatedMs + 60_000;
+      if (!isPostRefundGrant) continue;
+    }
+
+    if (!activeUsersByCourse.has(enr.course_id)) {
+      activeUsersByCourse.set(enr.course_id, new Set<string>());
+    }
+    activeUsersByCourse.get(enr.course_id)!.add(enr.user_id);
+  }
+
+  const counts: Record<string, number> = {};
+  for (const cId of validCourseIds) {
+    counts[cId] = 0;
+  }
+  for (const [cId, userSet] of activeUsersByCourse.entries()) {
+    counts[cId] = userSet.size;
+  }
+
+  return counts;
 }
 
 /**
