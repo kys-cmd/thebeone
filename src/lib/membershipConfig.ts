@@ -167,10 +167,10 @@ export function normalizePlanSetting(
     endsAt: MEMBERSHIP_FIXED_ENDS_YMD,
     summary: fallback.summary,
     hotspot: {
-      topPct: clampPct(hotspotRaw.topPct, fallback.hotspot.topPct, 0, 98),
+      topPct: clampPct(hotspotRaw.topPct, fallback.hotspot.topPct, 0, 99.5),
       leftPct: clampPct(hotspotRaw.leftPct, fallback.hotspot.leftPct, 0, 98),
       widthPct: clampPct(hotspotRaw.widthPct, fallback.hotspot.widthPct, 4, 100),
-      heightPct: clampPct(hotspotRaw.heightPct, fallback.hotspot.heightPct, 1, 50),
+      heightPct: clampPct(hotspotRaw.heightPct, fallback.hotspot.heightPct, 0.2, 50),
       label:
         typeof hotspotRaw.label === "string" && hotspotRaw.label.trim()
           ? hotspotRaw.label.trim()

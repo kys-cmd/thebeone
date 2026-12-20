@@ -27,8 +27,23 @@ export function compressImage(file: File): Promise<File> {
         let width = img.width;
         let height = img.height;
 
-        // Perform proportional scaling if the image size overflows max boundary
-        if (width > maxW || height > maxH) {
+        // 상세페이지 통이미지 등 세로로 긴 이미지(높이가 너비의 2배 초과)는
+        // maxH 기준으로 축소하면 가로 해상도가 극단적으로 깨지므로 원본 유지 또는 가로 너비만 제한
+        const isTallDetailImage = height > width * 2;
+        if (isTallDetailImage) {
+          // 브라우저 캔버스 최대 높이 제한 초과 시 캔버스 재인코딩을 건너뛰고 원본 파일 그대로 반환
+          if (height > 10000) {
+            resolve(file);
+            return;
+          }
+          if (width > maxW) {
+            height = Math.round((height * maxW) / width);
+            width = maxW;
+          } else {
+            resolve(file);
+            return;
+          }
+        } else if (width > maxW || height > maxH) {
           if (width > height) {
             height = Math.round((height * maxW) / width);
             width = maxW;
@@ -90,24 +105,33 @@ export function compressImage(file: File): Promise<File> {
 
 export const storageService = {
   /**
-   * Upload an image to Supabase Storage with dynamic client-side compression
+   * Upload an image to Supabase Storage with optional original quality preservation
    * @param file The file object to upload
    * @param bucketName The name of the storage bucket ('public-assets' by default)
+   * @param options.preserveOriginal If true, skips client-side canvas resizing/recompression to keep full original resolution
    * @returns The public URL of the uploaded image
    */
-  async uploadImage(file: File, bucketName: string = 'public-assets'): Promise<string> {
+  async uploadImage(
+    file: File,
+    bucketName: string = 'public-assets',
+    options?: { preserveOriginal?: boolean }
+  ): Promise<string> {
     try {
-      // Automatically compress image before uploading
-      const compressedFile = await compressImage(file);
-      const fileExt = compressedFile.name.split('.').pop();
+      // 통이미지 등 원본 화질 보존이 필요한 경우 캔버스 압축/리사이징 없이 원본 그대로 업로드
+      const fileToUpload = options?.preserveOriginal ? file : await compressImage(file);
+      const rawExt = fileToUpload.name.includes('.') ? fileToUpload.name.split('.').pop() : '';
+      const fileExt =
+        (rawExt && rawExt.toLowerCase().replace(/[^a-z0-9]/g, '')) ||
+        (fileToUpload.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png');
       const fileName = `${Date.now()}-${Math.random().toString(36).substring(2, 10)}.${fileExt}`;
       const filePath = `uploads/${fileName}`;
 
-      const { data, error } = await supabase.storage
+      const { error } = await supabase.storage
         .from(bucketName)
-        .upload(filePath, compressedFile, {
+        .upload(filePath, fileToUpload, {
           cacheControl: '3600',
-          upsert: false
+          upsert: false,
+          contentType: fileToUpload.type || undefined,
         });
 
       if (error) {

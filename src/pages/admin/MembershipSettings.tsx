@@ -93,9 +93,11 @@ export default function AdminMembershipSettings() {
 
     try {
       setIsUploadingImage(true);
-      const uploadedUrl = await storageService.uploadImage(file);
+      const uploadedUrl = await storageService.uploadImage(file, "public-assets", {
+        preserveOriginal: true,
+      });
       setSettings((prev) => ({ ...prev, pageImageUrl: uploadedUrl }));
-      toast.success("통이미지가 업로드되었습니다. 미리보기에서 버튼 위치를 맞춘 뒤 저장해 주세요.");
+      toast.success("원본 화질 그대로 통이미지가 업로드되었습니다. 버튼 위치를 확인한 뒤 저장해 주세요.");
     } catch (err: any) {
       toast.error(`이미지 업로드 실패: ${err?.message || "스토리지 오류"}`);
     } finally {
@@ -374,10 +376,10 @@ export default function AdminMembershipSettings() {
                   return (
                     <div className="space-y-3">
                       {[
-                        { field: "topPct" as const, label: "상단 위치 (Top %)", min: 0, max: 98, step: 0.5 },
-                        { field: "leftPct" as const, label: "좌측 위치 (Left %)", min: 0, max: 95, step: 0.5 },
+                        { field: "topPct" as const, label: "상단 위치 (Top %)", min: 0, max: 99, step: 0.1 },
+                        { field: "leftPct" as const, label: "좌측 위치 (Left %)", min: 0, max: 95, step: 0.1 },
                         { field: "widthPct" as const, label: "버튼 너비 (Width %)", min: 5, max: 100, step: 0.5 },
-                        { field: "heightPct" as const, label: "버튼 높이 (Height %)", min: 1, max: 35, step: 0.2 },
+                        { field: "heightPct" as const, label: "버튼 높이 (Height %)", min: 0.2, max: 35, step: 0.1 },
                       ].map((ctrl) => (
                         <div key={ctrl.field} className="space-y-1">
                           <div className="flex items-center justify-between text-xs">
