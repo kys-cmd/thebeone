@@ -6,14 +6,12 @@ import {
   LEGACY_BEONE_EXPIRES_AT_MS,
   dateInputToKstEndOfDayIso,
   getMemberGradeLabel,
-  isAdminRole,
   isMembershipExpired,
   isValidAssignableRole,
   normalizeUserRole,
 } from "../lib/memberGrades";
 import {
   DEFAULT_MEMBERSHIP_SETTINGS,
-  MEMBERSHIP_FIXED_ENDS_ISO,
   MEMBERSHIP_ORDER_META_SUPPORT_TYPE,
   MEMBERSHIP_SETTINGS_SUPPORT_TYPE,
   type MembershipOrderMetadata,
@@ -25,7 +23,6 @@ import {
   extractMembershipMetaFromOrder,
   getPlanByTier,
   isMembershipOrderRecord,
-  isMembershipSalesOpen,
   isValidYmdDate,
   normalizeMembershipSettings,
 } from "../lib/membershipConfig";
@@ -276,31 +273,12 @@ export async function checkMembershipPurchaseEligibility(
 }> {
   const { userId, plan } = params;
 
-  // 회원 프로필 선조회 (관리자 테스트 허용 및 기존 수동 등급 점검 겸용)
+  // 회원 프로필 선조회 (기존 수동 등급 점검용)
   const { data: profile } = await supabaseAdmin
     .from("profiles")
     .select("role, membership_expires_at")
     .eq("id", userId)
     .maybeSingle();
-
-  const isAdminUser = isAdminRole(profile?.role);
-
-  if (!isAdminUser && !isMembershipSalesOpen()) {
-    return {
-      allowed: false,
-      isUpgrade: false,
-      reason: "비원 멤버십 결제는 2026년 12월 21일(월) 00시부터 가능합니다.",
-    };
-  }
-
-  const fixedEndMs = Date.parse(MEMBERSHIP_FIXED_ENDS_ISO);
-  if (!isAdminUser && Number.isFinite(fixedEndMs) && Date.now() > fixedEndMs) {
-    return {
-      allowed: false,
-      isUpgrade: false,
-      reason: "현재 멤버십 결제 가능 기간(2027년 1월 31일)이 종료되었습니다.",
-    };
-  }
 
   if (!plan.enabled) {
     return {

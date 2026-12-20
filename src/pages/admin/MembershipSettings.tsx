@@ -210,7 +210,7 @@ export default function AdminMembershipSettings() {
               <div>
                 <h2 className="text-base font-black text-slate-900">결제금액 설정</h2>
                 <p className="text-xs text-slate-500">
-                  2026.12.21(월) 00:00부터 결제 가능 · 결제 시 2027.01.31까지 해당 멤버십 자동 적용
+                  상시 결제 가능 · 결제 시 2027.01.31까지 해당 멤버십 자동 적용
                 </p>
               </div>
             </div>

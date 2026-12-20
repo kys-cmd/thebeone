@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import {
   Calendar,
   Crown,
   Loader2,
-  Settings,
-  ShieldCheck,
   ShoppingCart,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -16,7 +14,6 @@ import {
   DEFAULT_MEMBERSHIP_SETTINGS,
   type MembershipSystemSettings,
   formatMembershipPeriodRange,
-  isMembershipSalesOpen,
 } from "@/lib/membershipConfig";
 import type { NewMembershipTier } from "@/lib/memberGrades";
 
@@ -26,8 +23,6 @@ export default function Membership() {
   const [settings, setSettings] = useState<MembershipSystemSettings>(DEFAULT_MEMBERSHIP_SETTINGS);
   const [isLoading, setIsLoading] = useState(true);
   const [addingTier, setAddingTier] = useState<NewMembershipTier | null>(null);
-
-  const isAdmin = user?.role === "admin" || user?.role === "super_admin";
 
   useEffect(() => {
     let active = true;
@@ -47,14 +42,7 @@ export default function Membership() {
     };
   }, []);
 
-  const salesOpen = isMembershipSalesOpen();
-
   const handleSelectMembership = async (tier: NewMembershipTier) => {
-    if (!salesOpen && !isAdmin) {
-      toast.info("비원 멤버십 결제는 2026년 12월 21일(월) 00시부터 가능합니다.");
-      return;
-    }
-
     if (!user) {
       toast.info("로그인 후 멤버십 결제를 진행하실 수 있습니다.");
       navigate("/auth/login");
@@ -93,38 +81,6 @@ export default function Membership() {
 
   return (
     <div className="min-h-screen bg-slate-50 pb-20">
-      {/* 관리자 빠른 설정 바 */}
-      {isAdmin && (
-        <div className="bg-slate-900 text-white border-b border-slate-800">
-          <div className="max-w-5xl mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-slate-300 font-medium">
-              관리자 모드: 통이미지 교체, 결제금액 및 버튼 클릭 위치는{" "}
-              <strong className="text-white">관리자 &gt; 멤버십 설정</strong>에서 수정할 수 있습니다.
-              {!salesOpen && " (일반 회원 결제는 2026.12.21 00:00 오픈 · 관리자 테스트 가능)"}
-            </span>
-            <Link to="/admin/membership-settings">
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-7 px-3 text-[11px] font-bold bg-white/10 text-white border-white/20 hover:bg-white/20"
-              >
-                <Settings className="w-3.5 h-3.5 mr-1.5" />
-                멤버십 설정 열기
-              </Button>
-            </Link>
-          </div>
-        </div>
-      )}
-
-      {/* 12월 21일 오픈 전 일반 회원 안내 바 */}
-      {!salesOpen && !isAdmin && (
-        <div className="bg-purple-50 border-b border-purple-200/80 text-purple-900">
-          <div className="max-w-5xl mx-auto px-4 py-3 text-center text-xs sm:text-sm font-bold">
-            비원 멤버십 결제는 2026년 12월 21일(월) 00시부터 가능합니다. 결제 시 2027년 1월 31일까지 자동 이용하실 수 있습니다.
-          </div>
-        </div>
-      )}
-
       {hasFullImage ? (
         /* ==============================================================
            모드 A: 관리자가 등록한 통이미지 + 반응형 클릭 버튼 핫스팟
@@ -201,16 +157,9 @@ export default function Membership() {
               <div>
                 <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
                   <Crown className="w-4 h-4 text-purple-600" />
-                  현재 모집 중인 멤버십 안내
+                  비원아카데미 멤버십 가입하기
                 </h2>
-                {settings.pageNotice && (
-                  <p className="text-xs text-slate-500 mt-1 break-keep">{settings.pageNotice}</p>
-                )}
               </div>
-              <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1 shrink-0">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                KG이니시스 안전결제 · 단독 결제
-              </span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -252,7 +201,7 @@ export default function Membership() {
                       type="button"
                       disabled={!plan.enabled || addingTier !== null}
                       onClick={() => handleSelectMembership(plan.tier)}
-                      className={`w-full h-11 rounded-xl font-black text-xs ${
+                      className={`w-full h-11 rounded-xl font-black text-[15px] ${
                         isPremium
                           ? "bg-purple-600 hover:bg-purple-700 text-white"
                           : "bg-sky-600 hover:bg-sky-700 text-white"
@@ -265,7 +214,7 @@ export default function Membership() {
                       ) : (
                         <>
                           <ShoppingCart className="w-4 h-4 mr-1.5" />
-                          {plan.name} 장바구니 담기
+                          {isPremium ? "프리미엄 비원 회원 가입" : "베이직 비원 회원가입"}
                         </>
                       )}
                     </Button>

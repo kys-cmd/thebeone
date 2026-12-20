@@ -74,14 +74,14 @@ export const MEMBERSHIP_FIXED_ENDS_YMD = "2027-01-31";
 export const MEMBERSHIP_FIXED_ENDS_ISO = "2027-01-31T23:59:59+09:00";
 export const MEMBERSHIP_FIXED_PERIOD_LABEL = "2027년 1월분";
 
-export function isMembershipSalesOpen(nowMs: number = Date.now()): boolean {
-  return nowMs >= MEMBERSHIP_SALES_OPEN_MS;
+export function isMembershipSalesOpen(_nowMs: number = Date.now()): boolean {
+  return true;
 }
 
 export const DEFAULT_MEMBERSHIP_SETTINGS: MembershipSystemSettings = {
   pageImageUrl: "",
   pageTitle: "비원아카데미 멤버십",
-  pageNotice: "2026년 12월 21일부터 결제 가능하며, 결제 완료 즉시 2027년 1월 31일까지 해당 멤버십을 이용하실 수 있습니다.",
+  pageNotice: "결제 완료 즉시 2027년 1월 31일까지 해당 멤버십을 이용하실 수 있습니다.",
   basic: {
     tier: "beone_basic",
     name: "베이직 비원 회원",
