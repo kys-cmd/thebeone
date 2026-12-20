@@ -929,11 +929,11 @@ export async function safePrepareOrdersForInitPay(
 
   // Enforce standalone membership checkout policy on server
   if (membershipItems.length > 0 && courseItems.length > 0) {
-    throw new Error("멤버십은 강의와 함께 결제할 수 없습니다. 멤버십만 단독으로 선택해 결제해 주세요.");
+    throw new Error("멤버십은 강의와 함께 결제할 수 없습니다. 멤버십만 선택해 결제해 주세요.");
   }
 
   if (membershipItems.length > 1) {
-    throw new Error("멤버십은 한 번에 1개 상품만 단독 결제할 수 있습니다.");
+    throw new Error("멤버십은 한 번에 1개 상품만 결제할 수 있습니다.");
   }
 
   // =========================================================================

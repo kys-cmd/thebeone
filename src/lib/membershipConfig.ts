@@ -72,7 +72,7 @@ export const MEMBERSHIP_SALES_OPEN_MS = Date.parse(MEMBERSHIP_SALES_OPEN_ISO);
 /** 한시적 멤버십 자동 이용 만료일: 2027년 1월 31일 23:59:59 KST */
 export const MEMBERSHIP_FIXED_ENDS_YMD = "2027-01-31";
 export const MEMBERSHIP_FIXED_ENDS_ISO = "2027-01-31T23:59:59+09:00";
-export const MEMBERSHIP_FIXED_PERIOD_LABEL = "2027년 1월분";
+export const MEMBERSHIP_FIXED_PERIOD_LABEL = "2027년 1월 멤버십 비용";
 
 export function isMembershipSalesOpen(_nowMs: number = Date.now()): boolean {
   return true;
@@ -321,8 +321,9 @@ export function extractMembershipMetaFromOrder(
     extractYmdFromIsoOrDate(rawMeta?.endsAtIso) ||
     (rangeMatch ? rangeMatch[2] : fallbackPlan.endsAt);
 
-  const periodLabel =
+  const rawPeriodLabel =
     String(order?.membership_period_label || rawMeta?.periodLabel || (periodMatch ? periodMatch[1] : "") || fallbackPlan.periodLabel).trim();
+  const periodLabel = rawPeriodLabel === "2027년 1월분" ? MEMBERSHIP_FIXED_PERIOD_LABEL : rawPeriodLabel;
 
   const planName =
     String(rawMeta?.planName || (tier === "beone_premium" ? "프리미엄 비원 회원" : "베이직 비원 회원")).trim();

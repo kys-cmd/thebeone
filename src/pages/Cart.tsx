@@ -13,7 +13,6 @@ import {
   Info,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import { Link } from 'react-router-dom';
 import { Input } from '@/components/ui/input';
@@ -160,7 +159,7 @@ export default function Cart() {
       } else {
         setSelectedIds(courseItems.map((c) => c.id));
         if (hasMixedCart) {
-          toast.info('멤버십은 강의와 분리해 단독 결제되므로 강의 항목만 전체 선택되었습니다.');
+          toast.info('멤버십은 강의와 별도로 결제되므로 강의 항목만 전체 선택되었습니다.');
         }
       }
       return;
@@ -189,7 +188,7 @@ export default function Cart() {
       setSelectedIds([item.id]);
       setUseMileageInput('');
       if (hadOtherSelected) {
-        toast.info('멤버십은 강의와 분리해 1건 단독 결제만 가능합니다.');
+        toast.info('멤버십은 강의와 별도로 1건씩 결제됩니다.');
       }
       return;
     }
@@ -228,7 +227,7 @@ export default function Cart() {
 
     const selectedMemCount = selectedItems.filter((it) => Boolean(getItemMembershipMeta(it))).length;
     if (selectedMemCount > 0 && selectedItems.length > 1) {
-      toast.error('멤버십은 강의와 분리해 1건 단독으로만 결제할 수 있습니다.');
+      toast.error('멤버십은 강의와 별도로 1건씩만 결제할 수 있습니다.');
       return;
     }
 
@@ -314,13 +313,7 @@ export default function Cart() {
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-gray-900 flex items-center gap-2">
               장바구니 <ShoppingCart className="w-5 h-5 sm:w-6 sm:h-6 text-purple-600 inline shrink-0" />
             </h1>
-            <p className="text-xs text-slate-400 font-medium break-keep">
-              담아둔 교육 강좌와 비원 멤버십 이용권을 확인하고 KG이니시스로 안전하게 결제할 수 있습니다.
-            </p>
           </div>
-          <Badge className="bg-purple-100 text-purple-700 hover:bg-purple-100 font-black px-3.5 py-1.5 border-none text-xs rounded-full shrink-0">
-            {items.length}개 담김
-          </Badge>
         </div>
 
         {/* 강의 + 멤버십 혼재 안내 배너 */}
@@ -328,8 +321,8 @@ export default function Cart() {
           <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-900">
             <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             <p className="font-semibold leading-relaxed break-keep">
-              장바구니에 <strong>강의</strong>와 <strong>멤버십</strong>이 함께 담겨 있습니다. 멤버십은 강의와 분리하여{" "}
-              <strong>단독 결제</strong>로 진행되며, 멤버십을 선택하면 강의 선택이 자동으로 해제됩니다.
+              장바구니에 <strong>강의</strong>와 <strong>멤버십</strong>이 함께 담겨 있습니다. 멤버십은 강의와 별도로{" "}
+              <strong>멤버십 결제</strong>로 진행되며, 멤버십을 선택하면 강의 선택이 자동으로 해제됩니다.
             </p>
           </div>
         )}
@@ -451,15 +444,6 @@ export default function Cart() {
                               {memMeta ? (
                                 <>
                                   <div className="flex items-center gap-1.5 sm:gap-2 mb-1 flex-wrap">
-                                    <span
-                                      className={`text-[10px] font-black px-2 py-0.5 rounded-md shrink-0 ${
-                                        isPremiumMem
-                                          ? 'bg-purple-100 text-purple-700'
-                                          : 'bg-sky-100 text-sky-700'
-                                      }`}
-                                    >
-                                      멤버십 · 단독결제
-                                    </span>
                                     <span className="text-[10px] font-bold text-slate-500">
                                       {memMeta.periodLabel}
                                     </span>
@@ -557,7 +541,7 @@ export default function Cart() {
                 <div className="p-5 sm:p-8 space-y-5 sm:space-y-6">
                   <div className="flex items-center justify-between border-b pb-3.5 sm:pb-4">
                     <h3 className="text-base sm:text-lg font-black text-slate-800 tracking-tight">
-                      {isMembershipCheckout ? '멤버십 단독 결제' : '수강료 결제 청약'}
+                      {isMembershipCheckout ? '멤버십 결제' : '수강료 결제 청약'}
                     </h3>
                     {isMembershipCheckout && (
                       <span className="text-[11px] font-black text-purple-700 bg-purple-100 px-2.5 py-0.5 rounded-md">
@@ -573,7 +557,9 @@ export default function Cart() {
                         {selectedItems.length === 0
                           ? '-'
                           : isMembershipCheckout
-                            ? '비원 멤버십 (단독 결제)'
+                            ? selectedMembershipMeta?.tier === 'beone_premium'
+                              ? '비원 프리미엄 멤버십'
+                              : '비원 베이직 멤버십'
                             : `강의 수강 (${selectedItems.length}건)`}
                       </span>
                     </div>
@@ -659,7 +645,7 @@ export default function Cart() {
                       </>
                     ) : (
                       <div className="pt-3 border-t border-slate-100 text-[11px] font-medium text-slate-500 leading-relaxed break-keep">
-                        • 멤버십 결제는 강의와 분리되어 단독으로 진행되며 마일리지 할인이 적용되지 않습니다.
+                        • 멤버십 결제는 마일리지 할인이 적용되지 않습니다.
                         <br />• 결제 승인 즉시 회원 등급과 유효기간이 자동 반영됩니다.
                       </div>
                     )}
@@ -686,7 +672,7 @@ export default function Cart() {
                           <>
                             <CreditCard className="w-4 h-4" />
                             {isMembershipCheckout
-                              ? 'KG이니시스로 멤버십 결제하기'
+                              ? '멤버십 결제하기'
                               : `신용카드 결제하기 (${selectedItems.length}건)`}
                           </>
                         )}
@@ -714,7 +700,7 @@ export default function Cart() {
             <div className="min-w-0">
               <p className="text-[11px] font-bold text-slate-400">
                 {isMembershipCheckout
-                  ? '멤버십 단독 결제 금액'
+                  ? '멤버십 결제 금액'
                   : `총 ${selectedItems.length}건 최종 결제 금액`}
               </p>
               <p className="text-lg font-black text-purple-600 tracking-tight truncate tabular-nums">
