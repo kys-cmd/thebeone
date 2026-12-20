@@ -1,15 +1,34 @@
 import { SupabaseClient } from "@supabase/supabase-js";
+import { type NewMembershipTier, isMembershipExpired } from "../lib/memberGrades";
+import {
+  type MembershipOrderMetadata,
+  buildMembershipOrderName,
+  dateToKstEndOfDayIso,
+  dateToKstStartOfDayIso,
+  extractMembershipMetaFromOrder,
+  getPlanByTier,
+  isMembershipOrderRecord,
+} from "../lib/membershipConfig";
+import {
+  checkMembershipPurchaseEligibility,
+  grantMembershipRole,
+  loadMembershipOrderMetaMap,
+  loadMembershipSettings,
+  saveMembershipOrderMetaBackup,
+} from "./membershipHandler";
 
 export interface InitPayOrderItemInput {
   orderId?: string;
-  courseId: string;
+  courseId?: string | null;
+  orderType?: "course" | "membership";
+  membershipTier?: NewMembershipTier;
 }
 
 export interface PrepareOrdersForInitPayParams {
   oid: string;
   price: number;
   userId?: string;
-  courseId?: string;
+  courseId?: string | null;
   items?: InitPayOrderItemInput[];
   orderName?: string;
   mileageUsed?: number;
@@ -20,6 +39,7 @@ export interface PrepareOrdersForInitPayResult {
   verifiedMileage: number;
   orderIds: string[];
   courseIds: string[];
+  orderType?: "course" | "membership";
 }
 
 export interface MerchantCallbackMeta {
@@ -266,19 +286,47 @@ export async function safeSaveOrderRow(
   existingOrderId: string | null,
   fields: {
     user_id: string;
-    course_id: string;
+    course_id: string | null;
     amount: number;
     status: string;
     merchant_uid: string;
     order_name?: string;
     mileage_used?: number;
     created_at?: string;
+    order_type?: "course" | "membership";
+    membership_tier?: string | null;
+    membership_period_label?: string | null;
+    membership_starts_at?: string | null;
+    membership_ends_at?: string | null;
+    membership_meta?: MembershipOrderMetadata | null;
   }
 ): Promise<{ id: string; [key: string]: any }> {
   const nowIso = new Date().toISOString();
+  const hasMembershipCols = fields.order_type === "membership" || Boolean(fields.membership_meta);
 
   if (existingOrderId) {
     const updateAttempts: Record<string, any>[] = [
+      ...(hasMembershipCols
+        ? [
+            {
+              merchant_uid: fields.merchant_uid,
+              amount: fields.amount,
+              status: fields.status,
+              order_name: fields.order_name || "비원 멤버십 이용권",
+              mileage_used: Number(fields.mileage_used || 0),
+              order_type: "membership",
+              membership_tier: fields.membership_tier || fields.membership_meta?.tier || null,
+              membership_period_label:
+                fields.membership_period_label || fields.membership_meta?.periodLabel || null,
+              membership_starts_at:
+                fields.membership_starts_at || fields.membership_meta?.startsAtIso || null,
+              membership_ends_at:
+                fields.membership_ends_at || fields.membership_meta?.endsAtIso || null,
+              membership_meta: fields.membership_meta || null,
+              updated_at: nowIso,
+            },
+          ]
+        : []),
       {
         merchant_uid: fields.merchant_uid,
         amount: fields.amount,
@@ -321,6 +369,29 @@ export async function safeSaveOrderRow(
   }
 
   const insertAttempts: Record<string, any>[] = [
+    ...(hasMembershipCols
+      ? [
+          {
+            user_id: fields.user_id,
+            course_id: fields.course_id,
+            amount: fields.amount,
+            status: fields.status,
+            merchant_uid: fields.merchant_uid,
+            order_name: fields.order_name || "비원 멤버십 이용권",
+            mileage_used: Number(fields.mileage_used || 0),
+            order_type: "membership",
+            membership_tier: fields.membership_tier || fields.membership_meta?.tier || null,
+            membership_period_label:
+              fields.membership_period_label || fields.membership_meta?.periodLabel || null,
+            membership_starts_at:
+              fields.membership_starts_at || fields.membership_meta?.startsAtIso || null,
+            membership_ends_at:
+              fields.membership_ends_at || fields.membership_meta?.endsAtIso || null,
+            membership_meta: fields.membership_meta || null,
+            created_at: fields.created_at || nowIso,
+          },
+        ]
+      : []),
     {
       user_id: fields.user_id,
       course_id: fields.course_id,
@@ -688,21 +759,38 @@ export async function safeGrantCourseEnrollment(
   // 4. Sync course communities
   await safeJoinCourseCommunities(supabaseAdmin, courseId, userId);
 
-  // 5. Upgrade profile role to `paid_member` unless already `beone_member` / `admin` / `super_admin`
+  // 5. Upgrade profile role to `paid_member` unless already an active membership / `paid_member` / `admin` / `super_admin`
   if (upgradeRole) {
     try {
       const { data: currentProfile } = await supabaseAdmin
         .from("profiles")
-        .select("role")
+        .select("*")
         .eq("id", userId)
         .maybeSingle();
 
       const currentRole = currentProfile?.role || "user";
-      const retainRoles = new Set(["paid_member", "beone_member", "bione_member", "admin", "super_admin"]);
-      if (!retainRoles.has(currentRole)) {
+      const retainRoles = new Set([
+        "paid_member",
+        "beone_member",
+        "bione_member",
+        "beone_basic",
+        "beone_premium",
+        "admin",
+        "super_admin",
+      ]);
+      const expiredMembership = isMembershipExpired(
+        currentRole,
+        currentProfile?.membership_expires_at
+      );
+
+      if (!retainRoles.has(currentRole) || expiredMembership) {
+        const updatePayload: Record<string, any> = { role: "paid_member" };
+        if (expiredMembership && Object.prototype.hasOwnProperty.call(currentProfile || {}, "membership_expires_at")) {
+          updatePayload.membership_expires_at = null;
+        }
         await supabaseAdmin
           .from("profiles")
-          .update({ role: "paid_member" })
+          .update(updatePayload)
           .eq("id", userId);
       }
     } catch (e) {
@@ -785,19 +873,165 @@ export async function safePrepareOrdersForInitPay(
 ): Promise<PrepareOrdersForInitPayResult> {
   const { oid, price, userId, courseId, items, orderName, mileageUsed } = params;
 
-  const normalizedItems: InitPayOrderItemInput[] =
+  const rawItems: InitPayOrderItemInput[] =
     Array.isArray(items) && items.length > 0
-      ? items.filter((it) => Boolean(it?.courseId))
+      ? items.filter((it) => Boolean(it?.courseId || it?.orderId || it?.orderType === "membership" || it?.membershipTier))
       : courseId
         ? [{ courseId }]
         : [];
 
-  if (!userId || normalizedItems.length === 0) {
+  if (!userId || rawItems.length === 0) {
     return {
       verifiedPrice: Math.max(0, Math.round(Number(price) || 0)),
       verifiedMileage: Math.max(0, Math.round(Number(mileageUsed) || 0)),
       orderIds: [],
       courseIds: [],
+      orderType: "course",
+    };
+  }
+
+  // Look up existing PENDING orders if orderId was supplied from Cart
+  const explicitOrderIds = rawItems.map((it) => it.orderId).filter(Boolean) as string[];
+  let existingCartMap = new Map<string, any>();
+  let existingMetaMap = new Map<string, MembershipOrderMetadata>();
+
+  if (explicitOrderIds.length > 0) {
+    const { data: cartOrders } = await supabaseAdmin
+      .from("orders")
+      .select("*")
+      .in("id", explicitOrderIds);
+    existingCartMap = new Map((cartOrders || []).map((o: any) => [o.id, o]));
+    existingMetaMap = await loadMembershipOrderMetaMap(supabaseAdmin, explicitOrderIds);
+  }
+
+  // Classify items into membership vs course
+  const classifiedItems = rawItems.map((it) => {
+    const cartRow = it.orderId ? existingCartMap.get(it.orderId) : null;
+    const cartMeta = cartRow
+      ? extractMembershipMetaFromOrder(cartRow, existingMetaMap.get(cartRow.id))
+      : null;
+    const isMem =
+      it.orderType === "membership" ||
+      Boolean(it.membershipTier) ||
+      Boolean(cartMeta) ||
+      (cartRow ? isMembershipOrderRecord(cartRow) : false);
+
+    return {
+      input: it,
+      cartRow,
+      cartMeta,
+      isMembership: isMem,
+    };
+  });
+
+  const membershipItems = classifiedItems.filter((c) => c.isMembership);
+  const courseItems = classifiedItems.filter((c) => !c.isMembership);
+
+  // Enforce standalone membership checkout policy on server
+  if (membershipItems.length > 0 && courseItems.length > 0) {
+    throw new Error("멤버십은 강의와 함께 결제할 수 없습니다. 멤버십만 단독으로 선택해 결제해 주세요.");
+  }
+
+  if (membershipItems.length > 1) {
+    throw new Error("멤버십은 한 번에 1개 상품만 단독 결제할 수 있습니다.");
+  }
+
+  // =========================================================================
+  // BRANCH A: STANDALONE MEMBERSHIP CHECKOUT (Server-authoritative pricing & period)
+  // =========================================================================
+  if (membershipItems.length === 1) {
+    const target = membershipItems[0];
+    const resolvedTier: NewMembershipTier | null =
+      target.input.membershipTier ||
+      target.cartMeta?.tier ||
+      (String(oid).toUpperCase().includes("MEMPREM")
+        ? "beone_premium"
+        : String(oid).toUpperCase().includes("MEMBASIC")
+          ? "beone_basic"
+          : null);
+
+    if (!resolvedTier) {
+      throw new Error("멤버십 등급 정보를 확인할 수 없습니다. 멤버십 페이지에서 다시 장바구니에 담아 주세요.");
+    }
+
+    const settings = await loadMembershipSettings(supabaseAdmin);
+    const plan = getPlanByTier(settings, resolvedTier);
+
+    // Server-side duplicate / upgrade validation right before KG Inicis signature generation
+    const eligibility = await checkMembershipPurchaseEligibility(supabaseAdmin, {
+      userId,
+      plan,
+    });
+
+    if (!eligibility.allowed) {
+      throw new Error(eligibility.reason || "현재 해당 멤버십을 결제할 수 없습니다.");
+    }
+
+    const authoritativeMeta: MembershipOrderMetadata = {
+      orderType: "membership",
+      tier: plan.tier,
+      planName: plan.name,
+      periodLabel: plan.periodLabel,
+      startsAt: plan.startsAt,
+      endsAt: plan.endsAt,
+      startsAtIso: dateToKstStartOfDayIso(plan.startsAt),
+      endsAtIso: dateToKstEndOfDayIso(plan.endsAt),
+      price: plan.price,
+    };
+
+    const authoritativeOrderName = buildMembershipOrderName(plan);
+
+    let targetOrderId: string | null = target.input.orderId || null;
+    if (!targetOrderId) {
+      const { data: byOid } = await supabaseAdmin
+        .from("orders")
+        .select("id")
+        .eq("merchant_uid", oid)
+        .maybeSingle();
+      if (byOid?.id) targetOrderId = byOid.id;
+    }
+
+    const saved = await safeSaveOrderRow(supabaseAdmin, targetOrderId, {
+      user_id: userId,
+      course_id: null,
+      amount: plan.price,
+      status: "PENDING",
+      merchant_uid: oid,
+      order_name: authoritativeOrderName,
+      mileage_used: 0,
+      order_type: "membership",
+      membership_tier: plan.tier,
+      membership_period_label: plan.periodLabel,
+      membership_starts_at: authoritativeMeta.startsAtIso,
+      membership_ends_at: authoritativeMeta.endsAtIso,
+      membership_meta: authoritativeMeta,
+    });
+
+    await saveMembershipOrderMetaBackup(supabaseAdmin, saved.id, authoritativeMeta);
+
+    return {
+      verifiedPrice: plan.price,
+      verifiedMileage: 0,
+      orderIds: [saved.id],
+      courseIds: [],
+      orderType: "membership",
+    };
+  }
+
+  // =========================================================================
+  // BRANCH B: COURSE CHECKOUT (Existing flow preserved 100%)
+  // =========================================================================
+  const normalizedItems = courseItems
+    .map((c) => c.input)
+    .filter((it): it is { orderId?: string; courseId: string } => Boolean(it?.courseId));
+
+  if (normalizedItems.length === 0) {
+    return {
+      verifiedPrice: Math.max(0, Math.round(Number(price) || 0)),
+      verifiedMileage: Math.max(0, Math.round(Number(mileageUsed) || 0)),
+      orderIds: [],
+      courseIds: [],
+      orderType: "course",
     };
   }
 
@@ -809,17 +1043,6 @@ export async function safePrepareOrdersForInitPay(
   ]);
 
   const coursesMap = new Map<string, any>((courseRows || []).map((c: any) => [c.id, c]));
-
-  // Look up existing PENDING orders if orderId was supplied from Cart
-  const explicitOrderIds = normalizedItems.map((it) => it.orderId).filter(Boolean) as string[];
-  let existingCartMap = new Map<string, any>();
-  if (explicitOrderIds.length > 0) {
-    const { data: cartOrders } = await supabaseAdmin
-      .from("orders")
-      .select("*")
-      .in("id", explicitOrderIds);
-    existingCartMap = new Map((cartOrders || []).map((o: any) => [o.id, o]));
-  }
 
   // Compute each item's base price
   const itemPrices = normalizedItems.map((it) => {
@@ -846,7 +1069,8 @@ export async function safePrepareOrdersForInitPay(
     safeMileage = Math.min(safeMileage, subtotal);
   }
 
-  const expectedTotalPrice = subtotal > 0 ? Math.max(0, subtotal - safeMileage) : Math.max(0, Math.round(Number(price) || 0));
+  const expectedTotalPrice =
+    subtotal > 0 ? Math.max(0, subtotal - safeMileage) : Math.max(0, Math.round(Number(price) || 0));
 
   // Distribute mileage across items sequentially so sum(netAmounts) === expectedTotalPrice
   let remainingMileageToAllocate = safeMileage;
@@ -902,6 +1126,7 @@ export async function safePrepareOrdersForInitPay(
       merchant_uid: itemMerchantUid,
       order_name: resolvedOrderName,
       mileage_used: itemMileage,
+      order_type: "course",
     });
 
     savedOrderIds.push(saved.id);
@@ -912,6 +1137,7 @@ export async function safePrepareOrdersForInitPay(
     verifiedMileage: safeMileage,
     orderIds: savedOrderIds,
     courseIds,
+    orderType: "course",
   };
 }
 
@@ -1074,15 +1300,26 @@ export async function completeApprovedOrdersAndEnroll(
   const { oid, orders, approvedAmount, authResponseData, isMobileFlow } = params;
   const baseOid = getBaseMerchantUid(oid);
 
+  const orderIds = orders.map((o) => o.id).filter(Boolean);
+  const membershipMetaMap = await loadMembershipOrderMetaMap(supabaseAdmin, orderIds);
+
   const allAlreadyCompleted = orders.every((o) => {
     const s = String(o.status || "").toUpperCase();
     return s === "COMPLETED" || s === "PAID";
   });
 
   if (allAlreadyCompleted) {
-    // Still ensure enrollments exist (idempotent self-healing!)
+    // Still ensure enrollments / membership roles exist (idempotent self-healing!)
     for (const ord of orders) {
-      if (ord.user_id && ord.course_id) {
+      const memMeta = extractMembershipMetaFromOrder(ord, membershipMetaMap.get(ord.id));
+      if (ord.user_id && memMeta) {
+        await grantMembershipRole(supabaseAdmin, {
+          userId: ord.user_id,
+          tier: memMeta.tier,
+          expiresAt: memMeta.endsAtIso,
+          preserveAdminRole: true,
+        }).catch((e) => console.warn("[completeApprovedOrdersAndEnroll] Idempotent membership sync warning:", e));
+      } else if (ord.user_id && ord.course_id) {
         await safeGrantCourseEnrollment(supabaseAdmin, {
           userId: ord.user_id,
           courseId: ord.course_id,
@@ -1093,12 +1330,28 @@ export async function completeApprovedOrdersAndEnroll(
     return { alreadyCompleted: true };
   }
 
-  const orderIds = orders.map((o) => o.id).filter(Boolean);
   await safeUpdateOrdersStatusByIds(supabaseAdmin, orderIds, "COMPLETED");
 
-  // Clean up duplicate leftover PENDING cart items for the same user & course
+  // Clean up duplicate leftover PENDING cart items for the same user & course or membership tier
   for (const ord of orders) {
-    if (ord.user_id && ord.course_id) {
+    const memMeta = extractMembershipMetaFromOrder(ord, membershipMetaMap.get(ord.id));
+    if (ord.user_id && memMeta) {
+      try {
+        const { data: leftoverPending } = await supabaseAdmin
+          .from("orders")
+          .select("*")
+          .eq("user_id", ord.user_id)
+          .in("status", ["PENDING", "pending"]);
+        const leftoverIds = (leftoverPending || [])
+          .filter((row: any) => !orderIds.includes(row.id) && isMembershipOrderRecord(row))
+          .map((row: any) => row.id);
+        if (leftoverIds.length > 0) {
+          await supabaseAdmin.from("orders").delete().in("id", leftoverIds);
+        }
+      } catch {
+        // ignore cleanup warning
+      }
+    } else if (ord.user_id && ord.course_id) {
       try {
         await supabaseAdmin
           .from("orders")
@@ -1181,9 +1434,19 @@ export async function completeApprovedOrdersAndEnroll(
     });
   }
 
-  // Grant course enrollments + community memberships + paid_member role for EVERY course in the order
+  // Grant membership role OR course enrollments for EVERY item in the order
+  let hasMembershipOrder = false;
   for (const ord of orders) {
-    if (ord.user_id && ord.course_id) {
+    const memMeta = extractMembershipMetaFromOrder(ord, membershipMetaMap.get(ord.id));
+    if (ord.user_id && memMeta) {
+      hasMembershipOrder = true;
+      await grantMembershipRole(supabaseAdmin, {
+        userId: ord.user_id,
+        tier: memMeta.tier,
+        expiresAt: memMeta.endsAtIso,
+        preserveAdminRole: true,
+      });
+    } else if (ord.user_id && ord.course_id) {
       await safeGrantCourseEnrollment(supabaseAdmin, {
         userId: ord.user_id,
         courseId: ord.course_id,
@@ -1196,11 +1459,18 @@ export async function completeApprovedOrdersAndEnroll(
   // Best-effort double-entry accounting ledger (`transactions` + `transaction_lines`)
   if (primaryOrder?.user_id && approvedAmount > 0) {
     try {
+      const txTitle = hasMembershipOrder
+        ? `KG이니시스 멤버십 결제 승인 (주문번호: ${baseOid})`
+        : `KG이니시스 강의 결제 승인 (주문번호: ${baseOid})`;
+      const revenueDesc = hasMembershipOrder
+        ? `비원 멤버십 이용권 매출 (${baseOid})`
+        : `온라인 강의 수강 매출 (${baseOid})`;
+
       const { data: tx, error: txErr } = await supabaseAdmin
         .from("transactions")
         .insert([
           {
-            description: `KG이니시스 강의 결제 승인 (주문번호: ${baseOid})`,
+            description: txTitle,
             created_by: primaryOrder.user_id,
             created_at: new Date().toISOString(),
           },
@@ -1220,7 +1490,7 @@ export async function completeApprovedOrdersAndEnroll(
           {
             transaction_id: tx.id,
             user_id: primaryOrder.user_id,
-            description: `온라인 강의 수강 매출 (${baseOid})`,
+            description: revenueDesc,
             debit_amount: 0,
             credit_amount: approvedAmount,
           },
@@ -1839,7 +2109,7 @@ export async function fetchEnrichedAdminOrders(
   const userIds = Array.from(new Set(orders.map((o: any) => o.user_id).filter(Boolean)));
   const courseIds = Array.from(new Set(orders.map((o: any) => o.course_id).filter(Boolean)));
 
-  const [profilesRes, coursesRes, payLogsRes, apiLogsRes] = await Promise.all([
+  const [profilesRes, coursesRes, payLogsRes, apiLogsRes, membershipMetaMap] = await Promise.all([
     userIds.length > 0
       ? supabaseAdmin.from("profiles").select("*").in("id", userIds)
       : Promise.resolve({ data: [] as any[] }),
@@ -1858,6 +2128,10 @@ export async function fetchEnrichedAdminOrders(
         (r) => r,
         () => ({ data: [] as any[] })
       ),
+    loadMembershipOrderMetaMap(
+      supabaseAdmin,
+      orders.map((o: any) => o.id).filter(Boolean)
+    ),
   ]);
 
   const profilesMap = new Map((profilesRes.data || []).map((p: any) => [p.id, p]));
@@ -1948,10 +2222,25 @@ export async function fetchEnrichedAdminOrders(
         (applNum && tid && !tid.startsWith("direct_"))
     );
 
-    const courseObj = coursesMap.get(order.course_id) || (order.order_name ? { id: order.course_id, title: order.order_name, thumbnail: "" } : null);
+    const memMeta = extractMembershipMetaFromOrder(order, membershipMetaMap.get(order.id));
+    const resolvedOrderType: "course" | "membership" = memMeta ? "membership" : "course";
+    const courseObj = memMeta
+      ? {
+          id: null,
+          title: order.order_name || `${memMeta.planName} (${memMeta.periodLabel})`,
+          thumbnail: "",
+        }
+      : coursesMap.get(order.course_id) ||
+        (order.order_name ? { id: order.course_id, title: order.order_name, thumbnail: "" } : null);
 
     return {
       ...order,
+      order_type: resolvedOrderType,
+      membership_tier: memMeta?.tier || order.membership_tier || null,
+      membership_period_label: memMeta?.periodLabel || order.membership_period_label || null,
+      membership_starts_at: memMeta?.startsAtIso || order.membership_starts_at || null,
+      membership_ends_at: memMeta?.endsAtIso || order.membership_ends_at || null,
+      membership_meta: memMeta || order.membership_meta || null,
       payment_method: inferredPayMethod || "CARD",
       profile: profilesMap.get(order.user_id) || null,
       course: courseObj,

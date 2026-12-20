@@ -61,6 +61,8 @@ const AdminFontDemo = lazy(() => import('./pages/admin/FontDemo'));
 const AdminLiveManagement = lazy(() => import('./pages/admin/LiveManagement'));
 const AdminCouponMileageManagement = lazy(() => import('./pages/admin/CouponMileageManagement'));
 const AdminNotificationManagement = lazy(() => import('./pages/admin/NotificationManagement'));
+const AdminMembershipSettings = lazy(() => import('./pages/admin/MembershipSettings'));
+const AdminMembershipMembers = lazy(() => import('./pages/admin/MembershipMembers'));
 
 /**
  * 기본정보 입력을 마치지 않은 회원도 접근할 수 있어야 하는 경로.
@@ -253,6 +255,8 @@ function AppContent() {
           <Route path="cms" element={<AdminCMS />} />
           <Route path="users" element={<AdminUserManagement />} />
           <Route path="users/:id" element={<AdminUserManagement />} />
+          <Route path="membership-members" element={<AdminMembershipMembers />} />
+          <Route path="membership-settings" element={<AdminMembershipSettings />} />
           <Route path="students" element={<AdminStudentManagement />} />
           <Route path="coupons" element={<AdminCouponMileageManagement />} />
           <Route path="notifications" element={<AdminNotificationManagement />} />

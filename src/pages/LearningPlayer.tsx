@@ -31,6 +31,13 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { safeResponseJson } from '@/lib/safeFetch';
+import {
+  canAccessCourseByMemberGrade,
+  canAccessMemberGrade,
+  getCourseRequiredMemberGrade,
+  getRequiredGradeAccessMessage,
+  isBeOneMembershipCourse,
+} from '@/lib/memberGrades';
 import { 
   Accordion, 
   AccordionContent, 
@@ -540,25 +547,16 @@ export default function LearningPlayer() {
 
         const isAdmin = user.role === 'super_admin' || user.role === 'admin';
         if (!isAdmin) {
-          const isBeOneCourse = data.category === 'beone_exclusive' || 
-                                 data.category === 'beone_exclusive_online' || 
-                                 data.category === 'beone_exclusive_offline' ||
-                                 data.min_member_grade === 'beone_member' ||
-                                 data.min_member_grade === 'bione_member';
+          const isBeOneCourse = isBeOneMembershipCourse(data);
 
           if (isBeOneCourse) {
-            const ROLE_RANK: Record<string, number> = {
-              'user': 0,
-              'regular_member': 1,
-              'paid_member': 2,
-              'beone_member': 3,
-              'bione_member': 3,
-              'admin': 100,
-              'super_admin': 100
-            };
-            const userRank = ROLE_RANK[user.role || 'user'] || 0;
-            if (userRank < 3) {
-              toast.error('비원아카데미 회원으로 가입하시면 이용하실 수 있습니다.');
+            const allowedByGrade = canAccessCourseByMemberGrade(
+              user.role,
+              data,
+              user.membership_expires_at
+            );
+            if (!allowedByGrade) {
+              toast.error(getRequiredGradeAccessMessage(getCourseRequiredMemberGrade(data)));
               navigate(`/course/${id}`);
               return;
             }
@@ -576,19 +574,13 @@ export default function LearningPlayer() {
             // Check general grade or enrollment restrictions
             const requiredGrade = data.min_member_grade;
             if (requiredGrade) {
-              const ROLE_RANK: Record<string, number> = {
-                'user': 0,
-                'regular_member': 1,
-                'paid_member': 2,
-                'beone_member': 3,
-                'bione_member': 3,
-                'admin': 100,
-                'super_admin': 100
-              };
-              const userRank = ROLE_RANK[user.role || 'user'] || 0;
-              const requiredRank = ROLE_RANK[requiredGrade] || 0;
-              if (userRank < requiredRank) {
-                toast.error('해당 회원가입 등급을 획득하시면 수강이 가능한 강의입니다.');
+              const allowedByGrade = canAccessMemberGrade(
+                user.role,
+                requiredGrade,
+                user.membership_expires_at
+              );
+              if (!allowedByGrade) {
+                toast.error(getRequiredGradeAccessMessage(requiredGrade));
                 navigate(`/course/${id}`);
                 return;
               }

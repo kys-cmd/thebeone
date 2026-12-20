@@ -367,7 +367,7 @@ export default function AdminLiveManagement() {
               <p className="text-xs font-bold text-gray-400 uppercase tracking-wider">현재 접속 관리자</p>
               <div className="flex items-center gap-2">
                 <span className="text-base font-black text-gray-900 truncate max-w-[180px]">
-                  {user?.name || user?.nickname || '관리자'}
+                  {user?.nickname || user?.name || '관리자'}
                 </span>
                 <Badge className="bg-purple-100 text-purple-700 hover:bg-purple-100 border-none text-[10px] font-bold">
                   {user?.role === 'super_admin' ? '최고관리자' : '운영관리자'}
@@ -665,7 +665,7 @@ export default function AdminLiveManagement() {
 
               <div className="bg-purple-50 p-3.5 rounded-2xl flex items-center gap-2.5 text-xs font-bold text-purple-700">
                 <Info className="w-4 h-4 shrink-0" />
-                <span>시작 즉시 관리자 정보({user?.name || '관리자'}, {user?.email})가 기록됩니다.</span>
+                <span>시작 즉시 관리자 정보({user?.nickname || user?.name || '관리자'}, {user?.email})가 기록됩니다.</span>
               </div>
             </div>
 

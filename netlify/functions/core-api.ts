@@ -4,6 +4,18 @@ import crypto from "crypto";
 import { COUPON_MILEAGE_ACTIONS, handleCouponMileageAction } from "../../src/server/couponMileageHandler";
 import { NOTIFICATION_ACTIONS, handleNotificationAction } from "../../src/server/notificationHandler";
 import {
+  MEMBERSHIP_ACTIONS,
+  handleMembershipAction,
+  loadMembershipOrderMetaMap,
+  recalculateUserRoleAfterMembershipRefund,
+} from "../../src/server/membershipHandler";
+import {
+  canAccessCourseByMemberGrade,
+  getMemberGradeLabel,
+  isBeOneMembershipCourse,
+} from "../../src/lib/memberGrades";
+import { extractMembershipMetaFromOrder } from "../../src/lib/membershipConfig";
+import {
   INICIS_SETTINGS_ACTIONS,
   buildInicisRefundRequest,
   getInicisRuntimeConfig,
@@ -214,7 +226,7 @@ export const handler: Handler = async (event, context) => {
       // Check if lesson is labeled Free / Preview in course curriculum JSON
       const { data: course } = await supabaseAdmin
         .from("courses")
-        .select("curriculum")
+        .select("curriculum, category, min_member_grade")
         .eq("id", courseId)
         .single();
 
@@ -231,6 +243,29 @@ export const handler: Handler = async (event, context) => {
             }
           }
         }
+      }
+
+      if (isBeOneMembershipCourse(course)) {
+        const { data: memberProfile } = await supabaseAdmin
+          .from("profiles")
+          .select("*")
+          .eq("id", targetUserId)
+          .maybeSingle();
+
+        const allowedByMembership = canAccessCourseByMemberGrade(
+          memberProfile?.role,
+          course,
+          memberProfile?.membership_expires_at
+        );
+        return {
+          statusCode: 200,
+          headers: responseHeaders,
+          body: JSON.stringify(
+            allowedByMembership
+              ? { allowed: true, reason: "active-membership-grade" }
+              : { allowed: false, reason: "Membership grade required or expired" }
+          ),
+        };
       }
 
       // Query active, unexpired enrollment record
@@ -455,6 +490,21 @@ export const handler: Handler = async (event, context) => {
 
     if (NOTIFICATION_ACTIONS.has(action)) {
       const result = await handleNotificationAction({
+        action,
+        body,
+        supabaseAdmin,
+        requestingUser,
+        isAdminCheck: isAdminUser,
+      });
+      return {
+        statusCode: result.httpStatus,
+        headers: responseHeaders,
+        body: JSON.stringify(result.payload),
+      };
+    }
+
+    if (MEMBERSHIP_ACTIONS.has(action)) {
+      const result = await handleMembershipAction({
         action,
         body,
         supabaseAdmin,
@@ -799,42 +849,8 @@ export const handler: Handler = async (event, context) => {
     }
 
     // =========================================================================
-    // 5. ADMIN:강제 회원 권한 변경 (Force modify profiles custom role)
+    // 5. ADMIN: admin-modify-role is handled above via MEMBERSHIP_ACTIONS
     // =========================================================================
-    if (action === "admin-modify-role") {
-      const { userId, role } = body;
-      if (!userId || !role) {
-        return {
-          statusCode: 400,
-          headers: responseHeaders,
-          body: JSON.stringify({ status: "error", message: "Missing target userId or new role level specification." })
-        };
-      }
-
-      const { data, error } = await supabaseAdmin
-        .from("profiles")
-        .update({
-          role,
-          updated_at: new Date().toISOString()
-        })
-        .eq("id", userId)
-        .select()
-        .single();
-
-      if (error) {
-        return {
-          statusCode: 500,
-          headers: responseHeaders,
-          body: JSON.stringify({ status: "error", message: error.message })
-        };
-      }
-
-      return {
-        statusCode: 200,
-        headers: responseHeaders,
-        body: JSON.stringify({ status: "success", message: `회원 권한 등급이 [${role}]로 안전하게 수정되었습니다.`, profile: data })
-      };
-    }
 
     // =========================================================================
     // 6. ADMIN:비밀번호 어드민 정밀 리셋 (Privileged auth password reset override)
@@ -1639,13 +1655,33 @@ export const handler: Handler = async (event, context) => {
 
       // Apply Refund / Revocation steps
       await safeUpdateOrdersStatusByIds(supabaseAdmin, [order.id], "CANCELLED");
-      await safeRevokeCourseEnrollment(supabaseAdmin, order.user_id, order.course_id);
+
+      const refundMetaMap = await loadMembershipOrderMetaMap(supabaseAdmin, [order.id]);
+      const refundedMemMeta = extractMembershipMetaFromOrder(order, refundMetaMap.get(order.id));
+      const isMembershipRefund = Boolean(refundedMemMeta);
+
+      let refundRoleSummary = "";
+      if (isMembershipRefund) {
+        const roleRecalc = await recalculateUserRoleAfterMembershipRefund(
+          supabaseAdmin,
+          order.user_id,
+          order.id
+        );
+        if (roleRecalc.preservedAdmin) {
+          refundRoleSummary = " (관리자 계정 권한 유지)";
+        } else {
+          refundRoleSummary = ` (회원 등급이 [${getMemberGradeLabel(roleRecalc.newRole)}]로 즉시 자동 조정되었습니다.)`;
+        }
+      } else if (order.course_id) {
+        await safeRevokeCourseEnrollment(supabaseAdmin, order.user_id, order.course_id);
+      }
 
       // 4. Double ledger bookkeeping Reversal (환불 전표)
+      const refundTypeLabel = isMembershipRefund ? "멤버십" : "강의";
       const { data: tx } = await supabaseAdmin
         .from("transactions")
         .insert([{
-          description: `[환불완료] 주문번호: ${order.merchant_uid} (사유: ${reason || "관리자 환불"})`,
+          description: `[${refundTypeLabel} 환불완료] 주문번호: ${order.merchant_uid} (사유: ${reason || "관리자 환불"})`,
           created_by: requestingUser?.id || order.user_id
         }])
         .select()
@@ -1656,14 +1692,14 @@ export const handler: Handler = async (event, context) => {
           {
             transaction_id: tx.id,
             user_id: order.user_id,
-            description: `강의 환불 입금 반환 (보통예금 자산 차감)`,
+            description: `${refundTypeLabel} 환불 입금 반환 (보통예금 자산 차감)`,
             debit_amount: 0,
             credit_amount: order.amount
           },
           {
             transaction_id: tx.id,
             user_id: order.user_id,
-            description: `강의 환불 매출액 취소`,
+            description: `${refundTypeLabel} 환불 매출액 취소`,
             debit_amount: order.amount,
             credit_amount: 0
           }
@@ -1675,9 +1711,10 @@ export const handler: Handler = async (event, context) => {
         headers: responseHeaders,
         body: JSON.stringify({
           status: "success",
-          message: isMockTid 
-            ? "모의 결제 주문이므로 이니시스 통신 없이 즉각 승인 취소 및 수강생 권한 수거가 정합 완료되었습니다."
-            : `이니시스 실시간 거래 승인 취소가 완료되었으며, 수강생 권한 수거 및 복식부기 매출 차감 정리가 완료되었습니다.`
+          isMembershipRefund,
+          message: isMockTid
+            ? `모의 결제 주문이므로 이니시스 통신 없이 즉각 승인 취소 및 ${isMembershipRefund ? "멤버십 권한 회수" : "수강생 권한 수거"}가 완료되었습니다.${refundRoleSummary}`
+            : `이니시스 실시간 거래 승인 취소가 완료되었으며, ${isMembershipRefund ? "멤버십 권한 회수" : "수강생 권한 수거"} 및 복식부기 매출 차감 정리가 완료되었습니다.${refundRoleSummary}`
         })
       };
     }

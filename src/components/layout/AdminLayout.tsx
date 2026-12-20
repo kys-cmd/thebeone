@@ -19,7 +19,9 @@ import {
   GraduationCap,
   Radio,
   Ticket,
-  Wallet
+  Wallet,
+  Crown,
+  SlidersHorizontal
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -31,6 +33,8 @@ const ADMIN_MENUS = [
   { icon: <BookOpen className="w-5 h-5" />, label: '강의 관리', path: '/admin/courses' },
   { icon: <Users className="w-5 h-5" />, label: '강사 관리', path: '/admin/instructors' },
   { icon: <Users className="w-5 h-5" />, label: '회원 관리', path: '/admin/users' },
+  { icon: <Crown className="w-5 h-5" />, label: '멤버십 회원', path: '/admin/membership-members' },
+  { icon: <SlidersHorizontal className="w-5 h-5" />, label: '멤버십 설정', path: '/admin/membership-settings' },
   { icon: <GraduationCap className="w-5 h-5" />, label: '수강생 관리', path: '/admin/students' },
   { icon: <Ticket className="w-5 h-5" />, label: '쿠폰/마일리지', path: '/admin/coupons' },
   { icon: <Bell className="w-5 h-5" />, label: '알림/푸시 관리', path: '/admin/notifications' },

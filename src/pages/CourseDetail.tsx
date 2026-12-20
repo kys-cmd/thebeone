@@ -27,6 +27,13 @@ import {
 } from '@/components/ui/dialog';
 import { Course } from '@/types';
 import { cn } from '@/lib/utils';
+import {
+  canAccessCourseByMemberGrade,
+  canAccessMemberGrade,
+  getCourseRequiredMemberGrade,
+  getRequiredGradeAccessMessage,
+  isBeOneMembershipCourse,
+} from '@/lib/memberGrades';
 import DynamicCourseRenderer from '@/components/course/DynamicCourseRenderer';
 import { CourseClosedBadge } from '@/components/course/CourseClosedBadge';
 import { PaymentButton } from '@/components/PaymentButton';
@@ -232,16 +239,6 @@ function CourseReviews({ courseId }: { courseId: string }) {
     </div>
   );
 }
-
-const ROLE_RANK: Record<string, number> = {
-  user: 0,
-  regular_member: 1,
-  paid_member: 2,
-  beone_member: 3,
-  bione_member: 3,
-  admin: 100,
-  super_admin: 100,
-};
 
 export default function CourseDetail() {
   const { user } = useAuthStore();
@@ -460,14 +457,8 @@ export default function CourseDetail() {
     enrolledCount >= course.max_capacity
   );
 
-  const isBeOneCourse =
-    course.category === 'beone_exclusive' ||
-    course.category === 'beone_exclusive_online' ||
-    course.category === 'beone_exclusive_offline' ||
-    course.min_member_grade === 'beone_member' ||
-    course.min_member_grade === 'bione_member';
-
-  const userRank = user ? (ROLE_RANK[user.role || 'user'] || 0) : 0;
+  const isBeOneCourse = isBeOneMembershipCourse(course);
+  const requiredCourseGrade = getCourseRequiredMemberGrade(course);
   const isAdminUser = Boolean(user && (user.role === 'admin' || user.role === 'super_admin'));
 
   const handleDirectFreeEnroll = async () => {
@@ -567,14 +558,16 @@ export default function CourseDetail() {
     const btnHeight = compact ? 'h-12 text-sm sm:text-base rounded-xl' : 'h-16 text-lg sm:text-xl rounded-2xl';
 
     if (isBeOneCourse) {
-      const isGradeAuthorized = userRank >= 3 || isAdminUser;
+      const isGradeAuthorized =
+        isAdminUser ||
+        canAccessCourseByMemberGrade(user?.role, course, user?.membership_expires_at);
       if (!isGradeAuthorized) {
         return (
           <div className={cn(
             'flex-1 bg-purple-50 text-purple-700 border border-purple-200 text-center font-extrabold leading-snug tracking-tight flex items-center justify-center',
             compact ? 'px-3 py-2.5 rounded-xl text-xs' : 'p-5 rounded-2xl text-[15px]'
           )}>
-            {compact ? '비원 멤버십 전용 강의' : '비원아카데미 회원으로 가입하시면 이용하실 수 있습니다.'}
+            {getRequiredGradeAccessMessage(requiredCourseGrade, compact)}
           </div>
         );
       }
@@ -600,15 +593,16 @@ export default function CourseDetail() {
     }
 
     if (course.min_member_grade) {
-      const requiredRank = ROLE_RANK[course.min_member_grade] || 0;
-      const isGradeAuthorized = userRank >= requiredRank || isAdminUser;
+      const isGradeAuthorized =
+        isAdminUser ||
+        canAccessMemberGrade(user?.role, course.min_member_grade, user?.membership_expires_at);
       if (!isGradeAuthorized) {
         return (
           <div className={cn(
             'flex-1 bg-purple-50 text-purple-700 border border-purple-200 text-center font-extrabold leading-snug tracking-tight flex items-center justify-center',
             compact ? 'px-3 py-2.5 rounded-xl text-xs' : 'p-5 rounded-2xl text-[15px]'
           )}>
-            {compact ? '회원 등급 전용 강의' : '비원아카데미 회원으로 가입하시면 이용하실 수 있습니다.'}
+            {getRequiredGradeAccessMessage(course.min_member_grade, compact)}
           </div>
         );
       }

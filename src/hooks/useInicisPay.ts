@@ -3,12 +3,16 @@ import { toast } from "sonner";
 
 export interface InicisPayOrderItem {
   orderId?: string;
-  courseId: string;
+  courseId?: string | null;
+  orderType?: "course" | "membership";
+  membershipTier?: "beone_basic" | "beone_premium";
 }
 
 interface InicisPayParams {
   price: number;
-  courseId: string;
+  courseId?: string | null;
+  orderType?: "course" | "membership";
+  membershipTier?: "beone_basic" | "beone_premium";
   items?: InicisPayOrderItem[];
   courseName: string;
   userId: string;
@@ -84,7 +88,17 @@ export function useInicisPay() {
       const randSuffix = String(d.getMilliseconds()).padStart(3, "0");
 
       const timestamp = `${yyyy}${MM}${dd}${hh}${mm}${ss}`;
-      const oid = `OID_${params.courseId.substring(0, 8).toUpperCase()}_${timestamp.substring(4)}${randSuffix}`;
+      const isMembershipPay =
+        params.orderType === "membership" ||
+        Boolean(params.membershipTier) ||
+        Boolean(params.items?.some((it) => it.orderType === "membership" || it.membershipTier));
+      const oidPrefix = isMembershipPay
+        ? params.membershipTier === "beone_premium" ||
+          params.items?.some((it) => it.membershipTier === "beone_premium")
+          ? "MEMPREM1"
+          : "MEMBASIC"
+        : String(params.courseId || "COURSE00").substring(0, 8).toUpperCase();
+      const oid = `OID_${oidPrefix}_${timestamp.substring(4)}${randSuffix}`;
 
       // 2) 서버에 결제 서명 및 PENDING 주문 파라미터 초기화 요청
       const response = await fetch("/api/init-pay", {
@@ -95,10 +109,10 @@ export function useInicisPay() {
           oid,
           timestamp,
           userId: params.userId,
-          courseId: params.courseId,
+          courseId: params.courseId || null,
           items: params.items,
           orderName: params.courseName,
-          mileageUsed: params.mileageUsed || 0,
+          mileageUsed: isMembershipPay ? 0 : params.mileageUsed || 0,
         }),
       });
 
@@ -178,7 +192,7 @@ export function useInicisPay() {
           : "";
       const merchantPayloadUrl = `${hostOrigin}?uid=${encodeURIComponent(
         params.userId
-      )}&cid=${encodeURIComponent(params.courseId)}${orderIdsParam}`;
+      )}&cid=${encodeURIComponent(params.courseId || "")}${orderIdsParam}`;
 
       // 4) 기존 임시 폼 컨테이너가 있으면 DOM에서 제거
       const oldContainer = document.getElementById("inicis-temp-form-container");

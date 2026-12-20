@@ -54,3 +54,32 @@ export const isProfileIncomplete = (profile?: Profile | null, provider?: string 
 
 /** 기본정보 입력을 마쳐야 하는 회원이 이동해야 할 경로. */
 export const PROFILE_COMPLETION_PATH = '/mypage?tab=settings';
+
+/**
+ * 비원아카데미 사이트 기본 표기 정책:
+ * 모든 회원 표기는 실명(name)이 아닌 닉네임(nickname)을 최우선으로 표기한다.
+ */
+export const getPreferredDisplayName = (
+  profile?: { nickname?: string | null; name?: string | null; full_name?: string | null } | null,
+  fallback = '회원'
+): string => {
+  const nickname = String(profile?.nickname || '').trim();
+  if (nickname) return nickname;
+  const realName = String(profile?.name || profile?.full_name || '').trim();
+  if (realName) return realName;
+  return fallback;
+};
+
+/**
+ * 관리자 화면 등에서 보조 정보로 실명이 필요할 때,
+ * 닉네임이 이미 존재하고 실명과 다를 경우에만 보조 실명을 반환한다.
+ */
+export const getSecondaryRealName = (
+  profile?: { nickname?: string | null; name?: string | null; full_name?: string | null } | null
+): string => {
+  const nickname = String(profile?.nickname || '').trim();
+  const realName = String(profile?.name || profile?.full_name || '').trim();
+  if (!nickname || !realName || nickname === realName) return '';
+  return realName;
+};
+

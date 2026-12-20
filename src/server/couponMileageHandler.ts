@@ -4,6 +4,10 @@ import {
   insertCouponIssuedNotifications,
   insertMileageIssuedNotifications,
 } from "./notificationHandler";
+import {
+  canAccessCourseByMemberGrade,
+  isBeOneMembershipCourse,
+} from "../lib/memberGrades";
 
 export const COUPON_MILEAGE_ACTIONS = new Set([
   "admin-get-coupon-mileage-dashboard",
@@ -208,7 +212,7 @@ async function resolveActiveCouponForCourse(
   if (!userId || !courseId) return emptyResult;
 
   const [profileRes, courseRes, ordersRes, enrollRes, couponsRes] = await Promise.all([
-    supabaseAdmin.from("profiles").select("id, role").eq("id", userId).maybeSingle(),
+    supabaseAdmin.from("profiles").select("*").eq("id", userId).maybeSingle(),
     supabaseAdmin
       .from("courses")
       .select("id, category, min_member_grade, is_free, is_duration_based, curriculum")
@@ -246,13 +250,10 @@ async function resolveActiveCouponForCourse(
     return emptyResult;
   }
 
-  const isBeOneCourse =
-    course.category === "beone_exclusive" ||
-    course.category === "beone_exclusive_online" ||
-    course.category === "beone_exclusive_offline" ||
-    course.min_member_grade === "beone_member" ||
-    course.min_member_grade === "bione_member";
-  if (isBeOneCourse && (role === "beone_member" || role === "bione_member")) {
+  if (
+    isBeOneMembershipCourse(course) &&
+    canAccessCourseByMemberGrade(role, course, profileRes.data?.membership_expires_at)
+  ) {
     return emptyResult;
   }
 
@@ -935,7 +936,7 @@ export async function handleCouponMileageAction(params: {
         used_at: null,
         enrollment_expires_at: null,
         user_email: member.email || "",
-        user_name: member.name || member.full_name || member.nickname || "",
+        user_name: member.nickname || member.name || member.full_name || "",
       }),
     }));
 
@@ -954,7 +955,7 @@ export async function handleCouponMileageAction(params: {
         supabaseAdmin,
         issuedItems: preparedCoupons.map(({ member, code }) => ({
           userId: member.id,
-          userName: member.name || member.full_name || member.nickname || "회원",
+          userName: member.nickname || member.name || member.full_name || "회원",
           couponName: templateRow.title,
           couponCode: code,
           courseId: course.id,
@@ -1122,7 +1123,7 @@ export async function handleCouponMileageAction(params: {
           }
 
           updatedCount++;
-          const displayName = member.name || member.full_name || member.nickname || "회원";
+          const displayName = member.nickname || member.name || member.full_name || "회원";
           logRows.push({
             type: "mileage_log",
             title: member.id,

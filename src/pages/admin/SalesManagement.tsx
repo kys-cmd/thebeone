@@ -31,6 +31,10 @@ import { ko } from 'date-fns/locale';
 import { toast } from 'sonner';
 import * as XLSX from 'xlsx';
 import { safeResponseJson } from '@/lib/safeFetch';
+import {
+  extractMembershipMetaFromOrder,
+  formatMembershipPeriodRange,
+} from '@/lib/membershipConfig';
 
 interface OrderPaymentDetails {
   tid: string;
@@ -68,6 +72,7 @@ export default function AdminSalesManagement() {
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'refunded'>('all');
+  const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'course' | 'membership'>('all');
   const [deviceFilter, setDeviceFilter] = useState<'all' | 'PC' | 'MOBILE'>('all');
   const [isProcessing, setIsProcessing] = useState<string | null>(null);
 
@@ -337,9 +342,22 @@ export default function AdminSalesManagement() {
     };
   };
 
+  const getOrderMembershipMeta = (order: any) => extractMembershipMetaFromOrder(order);
+  const isOrderMembership = (order: any) => Boolean(getOrderMembershipMeta(order));
+
   const filteredOrders = orders.filter((order) => {
     const q = searchTerm.trim().toLowerCase();
     const details = extractOrderPaymentDetails(order);
+    const isMem = isOrderMembership(order);
+
+    const matchesOrderType =
+      orderTypeFilter === 'all'
+        ? true
+        : orderTypeFilter === 'membership'
+          ? isMem
+          : !isMem;
+
+    if (!matchesOrderType) return false;
 
     const matchesStatus =
       statusFilter === 'all'
@@ -375,6 +393,14 @@ export default function AdminSalesManagement() {
 
   const completedCount = orders.filter((o) => isOrderCompletedStatus(o.status)).length;
   const refundedCount = orders.filter((o) => isOrderRefundedStatus(o.status)).length;
+  const courseOrdersCount = orders.filter((o) => !isOrderMembership(o)).length;
+  const membershipOrdersCount = orders.filter((o) => isOrderMembership(o)).length;
+  const courseCompletedRevenue = orders
+    .filter((o) => !isOrderMembership(o) && isOrderCompletedStatus(o.status))
+    .reduce((acc, o) => acc + Number(o.amount || 0), 0);
+  const membershipCompletedRevenue = orders
+    .filter((o) => isOrderMembership(o) && isOrderCompletedStatus(o.status))
+    .reduce((acc, o) => acc + Number(o.amount || 0), 0);
 
   const handleCopyText = async (label: string, value: string) => {
     if (!value || value === '-') return;
@@ -407,15 +433,21 @@ export default function AdminSalesManagement() {
             ? '결제완료'
             : '결제대기';
 
+        const memMeta = getOrderMembershipMeta(order);
         return {
           No: index + 1,
+          결제유형: memMeta ? '멤버십' : '강의',
           결제일자: formattedDate,
           주문번호: order.merchant_uid || order.id?.split('-')[0] || '-',
           '승인 거래번호(TID)': details.tid,
           승인번호: details.applNum,
-          구매자명: order.profile?.name || order.profile?.nickname || '익명',
+          '구매자(닉네임)': order.profile?.nickname || order.profile?.name || '익명',
+          '구매자 실명': order.profile?.name || '-',
           '구매자 이메일': order.profile?.email || '-',
           '상품 내용': order.course?.title || order.order_name || '삭제된 강의 정보',
+          '멤버십 유효기간': memMeta
+            ? formatMembershipPeriodRange(memMeta.startsAt, memMeta.endsAt)
+            : '-',
           결제금액: order.amount || 0,
           '결제방법(환경)': details.payDeviceLabel,
           결제수단: details.cardName ? `${details.payMethodLabel} (${details.cardName})` : details.payMethodLabel,
@@ -426,6 +458,7 @@ export default function AdminSalesManagement() {
       const worksheet = XLSX.utils.json_to_sheet(excelData);
       worksheet['!cols'] = [
         { wch: 6 },
+        { wch: 10 },
         { wch: 20 },
         { wch: 24 },
         { wch: 28 },
@@ -433,6 +466,7 @@ export default function AdminSalesManagement() {
         { wch: 14 },
         { wch: 24 },
         { wch: 32 },
+        { wch: 24 },
         { wch: 12 },
         { wch: 12 },
         { wch: 18 },
@@ -591,6 +625,39 @@ export default function AdminSalesManagement() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* 결제 유형(강의 / 멤버십) 필터 */}
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setOrderTypeFilter('all')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                orderTypeFilter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              전체 유형
+            </button>
+            <button
+              type="button"
+              onClick={() => setOrderTypeFilter('course')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                orderTypeFilter === 'course' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              강의 ({courseOrdersCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setOrderTypeFilter('membership')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                orderTypeFilter === 'membership'
+                  ? 'bg-white text-purple-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              멤버십 ({membershipOrdersCount})
+            </button>
+          </div>
+
           {/* 결제 상태 필터 */}
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
             <button
@@ -667,7 +734,7 @@ export default function AdminSalesManagement() {
               <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500">
                 <th className="py-3 pl-3.5 pr-2 w-[92px] whitespace-nowrap">결제일자</th>
                 <th className="py-3 px-2 w-[88px] whitespace-nowrap">승인번호</th>
-                <th className="py-3 px-2 w-[96px] whitespace-nowrap">구매자명</th>
+                <th className="py-3 px-2 w-[96px] whitespace-nowrap">구매자(닉네임)</th>
                 <th className="py-3 px-2">상품 내용</th>
                 <th className="py-3 px-2 w-[88px] text-right whitespace-nowrap">결제금액</th>
                 <th className="py-3 px-2 w-[78px] whitespace-nowrap">결제방법</th>
@@ -690,10 +757,10 @@ export default function AdminSalesManagement() {
                   const details = extractOrderPaymentDetails(order);
                   const realName = String(order.profile?.name || '').trim();
                   const nickName = String(order.profile?.nickname || '').trim();
-                  const primaryName = realName || nickName || '익명';
-                  const secondaryNick = nickName && nickName !== primaryName ? nickName : '';
-                  const purchaserFullTitle = secondaryNick
-                    ? `${primaryName} / ${secondaryNick}`
+                  const primaryName = nickName || realName || '익명';
+                  const secondaryRealName = realName && realName !== primaryName ? realName : '';
+                  const purchaserFullTitle = secondaryRealName
+                    ? `${primaryName} (${secondaryRealName})`
                     : primaryName;
                   const courseTitle = order.course?.title || order.order_name || '삭제된 강의 정보';
                   const canRefund = isOrderCompletedStatus(order.status);
@@ -721,25 +788,57 @@ export default function AdminSalesManagement() {
                         </div>
                       </td>
 
-                      {/* 3. 구매자명 (이름 / 닉네임 함께 표시) */}
+                      {/* 3. 구매자 (닉네임 우선 / 실명 보조 표기) */}
                       <td className="py-3 px-2">
                         <div className="min-w-0" title={purchaserFullTitle}>
                           <div className="text-xs font-semibold text-slate-900 truncate">
                             {primaryName}
                           </div>
-                          {secondaryNick && (
+                          {secondaryRealName && (
                             <div className="text-[11px] text-slate-500 truncate">
-                              {secondaryNick}
+                              {secondaryRealName}
                             </div>
                           )}
                         </div>
                       </td>
 
-                      {/* 4. 상품 내용 */}
+                      {/* 4. 상품 내용 (결제 유형 구분 포함) */}
                       <td className="py-3 px-2 min-w-0">
-                        <div className="text-xs font-medium text-slate-800 line-clamp-2 leading-snug break-keep" title={courseTitle}>
-                          {courseTitle}
-                        </div>
+                        {(() => {
+                          const memMeta = getOrderMembershipMeta(order);
+                          return (
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {memMeta ? (
+                                  <span
+                                    className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold whitespace-nowrap ${
+                                      memMeta.tier === 'beone_premium'
+                                        ? 'bg-purple-100 text-purple-700'
+                                        : 'bg-sky-100 text-sky-700'
+                                    }`}
+                                  >
+                                    멤버십
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 whitespace-nowrap">
+                                    강의
+                                  </span>
+                                )}
+                                <span
+                                  className="text-xs font-medium text-slate-800 line-clamp-1 leading-snug break-keep"
+                                  title={courseTitle}
+                                >
+                                  {memMeta ? `${memMeta.planName} (${memMeta.periodLabel})` : courseTitle}
+                                </span>
+                              </div>
+                              {memMeta && (
+                                <div className="text-[11px] text-slate-500 tabular-nums">
+                                  유효기간: {formatMembershipPeriodRange(memMeta.startsAt, memMeta.endsAt)}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* 5. 결제금액 */}
@@ -807,8 +906,11 @@ export default function AdminSalesManagement() {
           </table>
         </div>
 
-        <div className="px-5 py-3.5 bg-slate-50/70 border-t border-slate-200/80 flex items-center justify-between text-xs text-slate-500">
-          <span className="tabular-nums">총 {filteredOrders.length}건</span>
+        <div className="px-5 py-3.5 bg-slate-50/70 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+          <span className="tabular-nums">
+            표시 {filteredOrders.length}건 · 강의 매출 ₩{courseCompletedRevenue.toLocaleString()} · 멤버십 매출 ₩
+            {membershipCompletedRevenue.toLocaleString()}
+          </span>
           <span className="tabular-nums">
             결제완료 {completedCount}건 · 환불완료 {refundedCount}건
           </span>
@@ -910,8 +1012,19 @@ export default function AdminSalesManagement() {
                 <div className="flex items-center justify-between gap-4 px-4 py-2.5 text-xs">
                   <span className="text-slate-500 shrink-0">구매자</span>
                   <span className="text-slate-900 font-medium text-right">
-                    {detailOrder.profile?.name || detailOrder.profile?.nickname || '익명'}
+                    {detailOrder.profile?.nickname || detailOrder.profile?.name || '익명'}
+                    {detailOrder.profile?.nickname &&
+                    detailOrder.profile?.name &&
+                    detailOrder.profile.name !== detailOrder.profile.nickname
+                      ? ` (${detailOrder.profile.name})`
+                      : ''}
                     {detailOrder.profile?.email ? ` · ${detailOrder.profile.email}` : ''}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-4 px-4 py-2.5 text-xs">
+                  <span className="text-slate-500 shrink-0">결제 유형</span>
+                  <span className="font-bold text-slate-900">
+                    {isOrderMembership(detailOrder) ? '멤버십 결제' : '강의 결제'}
                   </span>
                 </div>
                 <div className="flex items-start justify-between gap-4 px-4 py-2.5 text-xs">
@@ -920,11 +1033,24 @@ export default function AdminSalesManagement() {
                     <div className="text-slate-900 font-medium">
                       {detailOrder.course?.title || detailOrder.order_name || '삭제된 강의 정보'}
                     </div>
-                    {detailOrder.course_id && (
-                      <div className="text-[11px] font-mono text-slate-400 mt-0.5">
-                        코스 ID: {detailOrder.course_id}
-                      </div>
-                    )}
+                    {(() => {
+                      const detailMem = getOrderMembershipMeta(detailOrder);
+                      if (detailMem) {
+                        return (
+                          <div className="text-[11px] font-semibold text-purple-700 mt-0.5 tabular-nums">
+                            유효기간: {formatMembershipPeriodRange(detailMem.startsAt, detailMem.endsAt)}
+                          </div>
+                        );
+                      }
+                      if (detailOrder.course_id) {
+                        return (
+                          <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                            코스 ID: {detailOrder.course_id}
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
                   </div>
                 </div>
                 <div className="flex items-center justify-between gap-4 px-4 py-2.5 text-xs">
@@ -983,9 +1109,15 @@ export default function AdminSalesManagement() {
       >
         <DialogContent className="sm:max-w-md bg-white p-6">
           <DialogHeader>
-            <DialogTitle className="text-lg font-bold text-slate-900">결제 환불 처리</DialogTitle>
+            <DialogTitle className="text-lg font-bold text-slate-900">
+              {refundTargetOrder && isOrderMembership(refundTargetOrder)
+                ? '멤버십 결제 환불 처리'
+                : '결제 환불 처리'}
+            </DialogTitle>
             <DialogDescription className="text-xs text-slate-500">
-              KG이니시스 승인 취소 및 수강 권한 회수가 즉시 실행됩니다.
+              {refundTargetOrder && isOrderMembership(refundTargetOrder)
+                ? 'KG이니시스 승인 취소와 함께 회원의 멤버십 등급이 즉시 회수(유료강의 이력 시 유료회원, 그 외 일반회원)됩니다.'
+                : 'KG이니시스 승인 취소 및 수강 권한 회수가 즉시 실행됩니다.'}
             </DialogDescription>
           </DialogHeader>
 
@@ -1001,7 +1133,12 @@ export default function AdminSalesManagement() {
                 <div className="flex justify-between gap-2">
                   <span className="text-slate-500">구매자</span>
                   <span className="font-semibold text-slate-900">
-                    {refundTargetOrder.profile?.name || refundTargetOrder.profile?.nickname || '익명'}
+                    {refundTargetOrder.profile?.nickname || refundTargetOrder.profile?.name || '익명'}
+                    {refundTargetOrder.profile?.nickname &&
+                    refundTargetOrder.profile?.name &&
+                    refundTargetOrder.profile.name !== refundTargetOrder.profile.nickname
+                      ? ` (${refundTargetOrder.profile.name})`
+                      : ''}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">

@@ -12,6 +12,16 @@ import { Course } from '@/types';
 import { useAuthStore } from '@/store/useAuthStore';
 import { toast } from 'sonner';
 import { CourseClosedBadge, isCourseRegistrationClosed } from '@/components/course/CourseClosedBadge';
+import {
+  canAccessCourseByMemberGrade,
+  formatKstDate,
+  getCourseRequiredMemberGrade,
+  getEffectiveMembershipExpiresAt,
+  getMemberGradeLabel,
+  getRequiredGradeAccessMessage,
+  hasAnyActiveBeOneMembership,
+  isAnyMembershipRole,
+} from '@/lib/memberGrades';
 
 export default function BeOneExclusive() {
   const navigate = useNavigate();
@@ -46,7 +56,12 @@ export default function BeOneExclusive() {
         cmsService.getBanners('beone_exclusive')
       ]);
       
-      const filteredCourses = courseData.filter(c => c.category === 'beone_exclusive' || c.category === 'beone_exclusive_online');
+      const filteredCourses = courseData.filter(
+        c =>
+          c.category === 'beone_exclusive' ||
+          c.category === 'beone_exclusive_online' ||
+          c.category === 'beone_exclusive_offline'
+      );
       
       // Fetch reconciled enrollment counts in batch
       let countsMap: Record<string, number> = {};
@@ -69,17 +84,12 @@ export default function BeOneExclusive() {
     }
   };
 
-  const ROLE_RANK: Record<string, number> = {
-    'user': 0,
-    'regular_member': 1,
-    'paid_member': 2,
-    'beone_member': 3,
-    'bione_member': 3,
-    'admin': 100,
-    'super_admin': 100
-  };
-  const userRank = user ? (ROLE_RANK[user.role || 'user'] || 0) : 0;
-  const isAuthorized = userRank >= 3 || (user && (user.role === 'admin' || user.role === 'super_admin'));
+  const isAuthorized = hasAnyActiveBeOneMembership(user?.role, user?.membership_expires_at);
+  const currentMembershipLabel = user ? getMemberGradeLabel(user.role) : '';
+  const currentMembershipExpiry =
+    user && isAnyMembershipRole(user.role)
+      ? formatKstDate(getEffectiveMembershipExpiresAt(user.role, user.membership_expires_at))
+      : null;
 
   if (authLoading || (loading && courses.length === 0)) {
     return (
@@ -131,16 +141,28 @@ export default function BeOneExclusive() {
     <div className="min-h-screen bg-white pb-32 font-sans">
       <div className="container mx-auto px-4 space-y-32 pt-[50px] pb-12 md:pb-20">
         <section className="space-y-12">
-          <div className="flex items-end justify-between border-b-4 border-[#1C8436] pb-6">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b-4 border-[#1C8436] pb-6">
             <div className="space-y-2">
-              <h2 className="text-4xl font-black text-gray-900 tracking-tighter">비원커뮤니티 회원 전용 강의</h2>
-              <p className="text-sm font-bold text-gray-400">비원아카데미 정회원에게 무상 제공되는 프리미엄 고유 혜택 코스입니다.</p>
+              <h2 className="text-4xl font-black text-gray-900 tracking-tighter">비원 멤버십 전용 강의</h2>
+              <p className="text-sm font-bold text-gray-500">
+                현재 등급: <span className="text-gray-900">{currentMembershipLabel}</span>
+                {currentMembershipExpiry && (
+                  <>
+                    <span className="mx-1.5 text-gray-300" aria-hidden="true">·</span>
+                    <span className="tabular-nums">{currentMembershipExpiry}까지 유효</span>
+                  </>
+                )}
+              </p>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-12">
             {courses.length > 0 ? courses.map((course) => (
-              <CourseCard key={course.id} course={course} />
+              <CourseCard
+                key={course.id}
+                course={course}
+                canAccess={canAccessCourseByMemberGrade(user?.role, course, user?.membership_expires_at)}
+              />
             )) : (
               <EmptyState />
             )}
@@ -151,8 +173,11 @@ export default function BeOneExclusive() {
   );
 }
 
-function CourseCard({ course }: { course: Course }) {
+function CourseCard({ course, canAccess }: { course: Course; canAccess: boolean }) {
   const isClosed = isCourseRegistrationClosed(course);
+  const requiredGrade = getCourseRequiredMemberGrade(course);
+  const tierLabel = getRequiredGradeAccessMessage(requiredGrade, true);
+
   return (
     <Link to={`/course/${course.id}`} className="group flex flex-col gap-4">
       <div className="relative aspect-[16/10] bg-gray-100 rounded-xl overflow-hidden shadow-sm group-hover:shadow-2xl transition-all duration-500">
@@ -171,8 +196,15 @@ function CourseCard({ course }: { course: Course }) {
         <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors duration-500" />
         
         <div className="absolute top-4 left-4">
-          <Badge className="bg-[#1C8436] text-white border-none font-bold">
-            비원커뮤니티 회원 전용
+          <Badge className={cn(
+            "border-none font-bold",
+            requiredGrade === 'beone_premium'
+              ? "bg-amber-600 text-white"
+              : requiredGrade === 'beone_basic'
+                ? "bg-sky-600 text-white"
+                : "bg-[#1C8436] text-white"
+          )}>
+            {tierLabel}
           </Badge>
         </div>
         {isClosed && <CourseClosedBadge />}
@@ -180,11 +212,10 @@ function CourseCard({ course }: { course: Course }) {
 
       <div className="space-y-2 px-1">
         <div className="flex items-center justify-between text-xs font-black text-[#1C8436]">
-          <span>{course.instructor} 회원</span>
-          <div className="flex items-center gap-1 text-[10px] text-gray-400 font-bold">
-            <Calendar className="w-3 h-3" />
-            2026.05.20
-          </div>
+          <span>{course.instructor} 강사</span>
+          <span className="text-[11px] text-gray-400 font-bold tabular-nums">
+            {course.start_date ? formatKstDate(course.start_date) || '' : ''}
+          </span>
         </div>
         
         <h3 className="font-extrabold text-lg text-gray-900 leading-tight group-hover:text-[#1C8436] transition-colors line-clamp-2 min-h-[3rem]">
@@ -192,7 +223,9 @@ function CourseCard({ course }: { course: Course }) {
         </h3>
 
         <div className="flex items-center justify-between pt-1">
-          <p className="text-lg font-black text-[#1C8436]">🔑 혜택 강의</p>
+          <p className={cn("text-sm font-black", canAccess ? "text-[#1C8436]" : "text-slate-400")}>
+            {canAccess ? '멤버십 혜택 수강 가능' : `${tierLabel} 필요`}
+          </p>
           <div className="p-1.5 bg-gray-50 rounded-full group-hover:bg-[#1C8436] group-hover:text-white transition-colors">
             <ChevronRight className="w-4 h-4" />
           </div>

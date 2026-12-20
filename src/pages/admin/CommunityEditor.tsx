@@ -488,7 +488,7 @@ export default function AdminCommunityEditor() {
                       <Input 
                         value={memberSearchQuery}
                         onChange={(e) => handleSearchUsers(e.target.value)}
-                        placeholder="이름 또는 이메일 검색"
+                        placeholder="닉네임, 이름 또는 이메일 검색"
                         className="pl-9 bg-white border-gray-200 h-10 text-sm font-bold w-full rounded-xl"
                       />
                     </div>
@@ -514,11 +514,16 @@ export default function AdminCommunityEditor() {
                            {user.avatar_url ? (
                              <img src={user.avatar_url} className="w-full h-full rounded-full object-cover" />
                            ) : (
-                             user.name.substring(0, 1)
+                             (user.nickname || user.name || '회').substring(0, 1)
                            )}
                          </div>
                          <div>
-                           <p className="text-sm font-bold text-gray-900">{user.name}</p>
+                           <p className="text-sm font-bold text-gray-900">
+                             {user.nickname || user.name || '회원'}
+                             {user.nickname && user.name && user.name !== user.nickname && (
+                               <span className="text-xs font-medium text-gray-400 ml-1">({user.name})</span>
+                             )}
+                           </p>
                            <p className="text-xs text-gray-500">{user.email}</p>
                          </div>
                        </button>
@@ -539,10 +544,15 @@ export default function AdminCommunityEditor() {
                       <div key={user.id} className="flex items-center justify-between p-3 rounded-lg hover:bg-gray-50 border border-transparent hover:border-gray-100">
                         <div className="flex items-center gap-3">
                           <div className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-500 font-bold text-xs">
-                            {user.name.substring(0, 1)}
+                            {(user.nickname || user.name || '회').substring(0, 1)}
                           </div>
                           <div>
-                            <p className="text-xs font-bold text-gray-900">{user.name}</p>
+                            <p className="text-xs font-bold text-gray-900">
+                              {user.nickname || user.name || '회원'}
+                              {user.nickname && user.name && user.name !== user.nickname && (
+                                <span className="text-[11px] font-medium text-gray-400 ml-1">({user.name})</span>
+                              )}
+                            </p>
                             <p className="text-[10px] text-gray-500">{user.email}</p>
                           </div>
                         </div>
@@ -570,10 +580,15 @@ export default function AdminCommunityEditor() {
                       <div key={member.id} className="flex items-center justify-between p-4 hover:bg-gray-50 transition-colors group">
                         <div className="flex items-center gap-3">
                           <div className="w-8 h-8 rounded-full bg-purple-50 flex items-center justify-center text-purple-600 font-bold text-xs">
-                            {member.name.substring(0, 1)}
+                            {(member.nickname || member.name || '회').substring(0, 1)}
                           </div>
                           <div>
-                            <p className="font-bold text-gray-900 text-sm">{member.name}</p>
+                            <p className="font-bold text-gray-900 text-sm">
+                              {member.nickname || member.name || '회원'}
+                              {member.realName && member.realName !== (member.nickname || member.name) && (
+                                <span className="text-xs font-medium text-gray-400 ml-1">({member.realName})</span>
+                              )}
+                            </p>
                             <p className="text-xs text-gray-500 font-bold">{member.email}</p>
                           </div>
                         </div>

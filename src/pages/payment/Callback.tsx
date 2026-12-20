@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button';
 import { supabase } from '@/lib/supabase';
 import { safeResponseJson } from '@/lib/safeFetch';
 import { purchaseService } from '@/services/purchaseService';
+import { authService } from '@/services/authService';
+import { useAuthStore } from '@/store/useAuthStore';
 
 // KG Inicis resultCode - Korean clear description helper
 function analyzeInicisCode(code: string | null | undefined): { title: string; desc: string; solution: string } {
@@ -153,13 +155,15 @@ export default function PaymentCallback() {
         try {
           const { data: orderData } = await supabase
             .from('orders')
-            .select('user_id, amount, courses(title)')
+            .select('user_id, amount, order_name, courses(title)')
             .eq('merchant_uid', oidParam)
             .maybeSingle();
 
           if (orderData) {
             if (orderData.courses && (orderData.courses as any).title) {
               courseTitle = (orderData.courses as any).title;
+            } else if ((orderData as any).order_name) {
+              courseTitle = String((orderData as any).order_name);
             }
             if (orderData.user_id) {
               const { data: pData } = await supabase
@@ -192,6 +196,16 @@ export default function PaymentCallback() {
         setMessage(messageParam || '결제가 성공적으로 완료되었습니다.');
         window.dispatchEvent(new Event('cart-updated'));
         purchaseService.syncMyPaidEnrollments().catch(() => {});
+        // 멤버십 결제 완료 직후 최신 회원 등급/만료일 즉시 반영
+        authService
+          .getCurrentProfile()
+          .then((freshProfile) => {
+            if (freshProfile) {
+              const currentProvider = useAuthStore.getState().provider;
+              useAuthStore.getState().setUser(freshProfile, currentProvider);
+            }
+          })
+          .catch(() => {});
       } else {
         setStatus('error');
         const finalErrorMsg = messageParam || resultMsg || '결제 처리가 거절되었습니다.';

@@ -276,7 +276,7 @@ export function PostEditor({ communityId, initialPost, onSuccess, onCancel, onSu
       const member = filteredMembersRef.current[index];
       if (!member) return;
       
-      const label = member.name || member.nickname || '회원';
+      const label = member.nickname || member.name || '회원';
       
       editor.chain().focus()
         .deleteRange({ from, to })
@@ -1261,10 +1261,10 @@ export function PostEditor({ communityId, initialPost, onSuccess, onCancel, onSu
                           )}
                         >
                           <div className="w-5 h-5 rounded-full bg-purple-100 flex items-center justify-center text-[10px] text-purple-700 font-black shrink-0">
-                            {member.name.charAt(0)}
+                            {(member.nickname || member.name || '회').charAt(0)}
                           </div>
                           <div className="flex-1 min-w-0 leading-tight">
-                            <p className="truncate">{member.name}</p>
+                            <p className="truncate">{member.nickname || member.name || '회원'}</p>
                             <span className="text-[9px] text-slate-400 font-medium truncate block">{member.email || '이메일 없음'}</span>
                           </div>
                         </button>

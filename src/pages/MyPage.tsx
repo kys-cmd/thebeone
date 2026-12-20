@@ -27,6 +27,15 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import {
+  canAccessCourseByMemberGrade,
+  formatKstDate,
+  getEffectiveMembershipExpiresAt,
+  getMemberGradeLabel,
+  hasAnyActiveBeOneMembership,
+  isAnyMembershipRole,
+  isBeOneMembershipCourse,
+} from '@/lib/memberGrades';
 import { Progress } from '@/components/ui/progress';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Card } from '@/components/ui/card';
@@ -759,16 +768,6 @@ export default function MyPage() {
     }
   };
 
-  const ROLE_RANK: Record<string, number> = {
-    'user': 0,
-    'regular_member': 1,
-    'paid_member': 2,
-    'beone_member': 3,
-    'bione_member': 3,
-    'admin': 100,
-    'super_admin': 100
-  };
-
   React.useEffect(() => {
     if (user) {
       let cancelled = false;
@@ -784,7 +783,7 @@ export default function MyPage() {
         cancelled = true;
       };
     }
-  }, [user?.id]);
+  }, [user?.id, user?.role, user?.membership_expires_at]);
 
   const fetchMyCourses = async (preSyncedCourses?: any[]) => {
     try {
@@ -792,19 +791,37 @@ export default function MyPage() {
       const data = Array.isArray(preSyncedCourses)
         ? (preSyncedCourses as Course[])
         : await courseService.getMyCourses(user!.id);
-      
-      const rank = ROLE_RANK[user!.role || 'user'] || 0;
-      const isBeOne = rank >= 3 || user!.role === 'admin' || user!.role === 'super_admin';
-      
-      // 비원커뮤니티 회원은 별도 수강신청 없이도 전용 강의를 이용할 수 있으므로
-      // 수강 중인 강의 목록에 함께 합쳐서 하나의 목록으로 보여준다.
-      let merged = [...data];
-      if (isBeOne) {
+
+      const isAdmin = user!.role === 'admin' || user!.role === 'super_admin';
+      const hasActiveMembership = hasAnyActiveBeOneMembership(
+        user!.role,
+        user!.membership_expires_at
+      );
+
+      // 만료되었거나 다른 멤버십 트랙 전용 강의가 기존 수강 기록에 남아 있는 경우 접근 불가 항목 제외
+      let merged = data.filter((course) => {
+        if (isAdmin) return true;
+        if (isBeOneMembershipCourse(course)) {
+          return canAccessCourseByMemberGrade(
+            user!.role,
+            course,
+            user!.membership_expires_at
+          );
+        }
+        return true;
+      });
+
+      // 유효한 비원 멤버십(기존 비원 / 베이직 / 프리미엄) 회원은 본인 등급이 접근 가능한 전용 강의를 자동 표시
+      if (hasActiveMembership) {
         try {
           const allCourses = await courseService.getCourses();
-          const beOneExclusives = allCourses.filter(isBeOneCourse);
+          const authorizedExclusives = allCourses.filter(
+            (course) =>
+              isBeOneMembershipCourse(course) &&
+              canAccessCourseByMemberGrade(user!.role, course, user!.membership_expires_at)
+          );
 
-          beOneExclusives.forEach(course => {
+          authorizedExclusives.forEach(course => {
             if (!merged.some(mc => mc.id === course.id)) {
               merged.push(course);
             }
@@ -833,8 +850,8 @@ export default function MyPage() {
              <div className="bg-white rounded-xl sm:rounded-2xl shadow-sm border border-gray-100 p-4 sm:p-6 lg:p-8 flex items-center lg:flex-col gap-4 lg:gap-5 text-left lg:text-center">
                 <div className="relative inline-block shrink-0">
                   <Avatar className="w-14 h-14 sm:w-20 sm:h-20 lg:w-24 lg:h-24 rounded-xl sm:rounded-2xl border-2 sm:border-4 border-purple-50 shadow-inner">
-                    <AvatarImage src={`https://api.dicebear.com/7.x/avataaars/svg?seed=${user?.name}`} />
-                    <AvatarFallback>{user?.name?.[0]}</AvatarFallback>
+                    <AvatarImage src={`https://api.dicebear.com/7.x/avataaars/svg?seed=${user?.nickname || user?.name}`} />
+                    <AvatarFallback>{(user?.nickname || user?.name)?.[0]}</AvatarFallback>
                   </Avatar>
                   <div className="absolute -bottom-1 -right-1 sm:-bottom-2 sm:-right-2 bg-purple-600 text-white w-6 h-6 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl flex items-center justify-center shadow-lg">
                     <Trophy className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -843,6 +860,23 @@ export default function MyPage() {
                 <div className="min-w-0 flex-1">
                    <h2 className="text-lg sm:text-xl lg:text-2xl font-black text-gray-900 truncate">{user?.nickname || user?.name || '수강생'} 님</h2>
                    <p className="text-gray-400 font-bold text-xs sm:text-sm truncate mt-0.5">{user?.email}</p>
+                   {user && (
+                     <p className="text-xs font-bold text-purple-700 mt-1.5 flex flex-wrap items-center lg:justify-center gap-x-1.5 gap-y-0.5">
+                       <span>{getMemberGradeLabel(user.role)}</span>
+                       {isAnyMembershipRole(user.role) && (() => {
+                         const expiry = formatKstDate(
+                           getEffectiveMembershipExpiresAt(user.role, user.membership_expires_at)
+                         );
+                         if (!expiry) return null;
+                         return (
+                           <>
+                             <span className="text-gray-300" aria-hidden="true">·</span>
+                             <span className="text-gray-500 tabular-nums">{expiry}까지 유효</span>
+                           </>
+                         );
+                       })()}
+                     </p>
+                   )}
                 </div>
              </div>
 

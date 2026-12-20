@@ -22,7 +22,7 @@ export default function InquiryPage() {
   useEffect(() => {
     if (user) {
       setEmail(user.email || '');
-      setName(user.name || user.nickname || '');
+      setName(user.nickname || user.name || '');
     }
   }, [user]);
 

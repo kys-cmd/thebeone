@@ -58,10 +58,12 @@ const LINK_PRESETS = [
 
 const ROLE_LABELS: Record<string, string> = {
   user: '일반회원',
-  regular_member: '정회원',
+  regular_member: '정규회원',
   paid_member: '유료회원',
-  beone_member: '비원회원',
-  bione_member: '비원회원',
+  beone_member: '비원 전용 (~2026)',
+  bione_member: '비원 전용 (~2026)',
+  beone_basic: '베이직 비원',
+  beone_premium: '프리미엄 비원',
   admin: '관리자',
   super_admin: '최고관리자',
 };
@@ -217,7 +219,8 @@ export default function NotificationManagement() {
   const filteredMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
     return members.filter((m) => {
-      if (roleFilter !== 'ALL' && m.role !== roleFilter) return false;
+      const normalizedRole = m.role === 'bione_member' ? 'beone_member' : m.role;
+      if (roleFilter !== 'ALL' && normalizedRole !== roleFilter) return false;
       if (!q) return true;
       return (
         m.name.toLowerCase().includes(q) ||
@@ -879,7 +882,11 @@ export default function NotificationManagement() {
                   >
                     <option value="ALL">전체 등급</option>
                     <option value="user">일반회원</option>
-                    <option value="beone_member">비원회원</option>
+                    <option value="regular_member">정규회원</option>
+                    <option value="paid_member">유료회원</option>
+                    <option value="beone_member">비원 전용 (~2026)</option>
+                    <option value="beone_basic">베이직 비원</option>
+                    <option value="beone_premium">프리미엄 비원</option>
                     <option value="admin">관리자</option>
                   </select>
                 </div>
@@ -932,9 +939,9 @@ export default function NotificationManagement() {
                           />
                           <div className="min-w-0">
                             <p className="font-extrabold text-slate-900 truncate">
-                              {m.name || m.nickname || '회원'}{' '}
-                              {m.nickname && m.name && (
-                                <span className="text-slate-400 font-semibold">({m.nickname})</span>
+                              {m.nickname || m.name || '회원'}{' '}
+                              {m.nickname && m.name && m.name !== m.nickname && (
+                                <span className="text-slate-400 font-semibold">({m.name})</span>
                               )}
                             </p>
                             <p className="text-[11px] text-slate-500 truncate">{m.email}</p>
@@ -1044,7 +1051,7 @@ export default function NotificationManagement() {
                 <Input
                   value={studentMemberSearch}
                   onChange={(e) => setStudentMemberSearch(e.target.value)}
-                  placeholder="수강생 이름·이메일 내 검색..."
+                  placeholder="수강생 닉네임·이름·이메일 내 검색..."
                   className="h-9 text-xs font-semibold rounded-lg border-slate-200"
                 />
 
@@ -1072,7 +1079,10 @@ export default function NotificationManagement() {
                             />
                             <div className="min-w-0">
                               <p className="font-extrabold text-slate-900 truncate">
-                                {m.name || m.nickname || '회원'}
+                                {m.nickname || m.name || '회원'}{' '}
+                                {m.nickname && m.name && m.name !== m.nickname && (
+                                  <span className="text-slate-400 font-semibold">({m.name})</span>
+                                )}
                               </p>
                               <p className="text-[11px] text-slate-500 truncate">{m.email}</p>
                             </div>

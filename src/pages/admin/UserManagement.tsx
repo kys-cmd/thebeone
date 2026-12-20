@@ -68,9 +68,22 @@ import { courseService } from '@/services/courseService';
 import { communityService } from '@/services/communityService';
 import { Profile } from '@/types';
 import { supabase } from '@/lib/supabase';
+import {
+  type UserRole,
+  LEGACY_BEONE_EXPIRES_AT_DATE_INPUT,
+  LEGACY_BEONE_EXPIRES_AT_ISO,
+  dateInputToKstEndOfDayIso,
+  formatKstDate,
+  getEffectiveMembershipExpiresAt,
+  getMemberGradeLabel,
+  getMemberGradeMeta,
+  isAnyMembershipRole,
+  isMembershipExpired,
+  isoToKstDateInput,
+  normalizeUserRole,
+} from '@/lib/memberGrades';
 
 // --- Types ---
-type UserRole = 'super_admin' | 'admin' | 'user' | 'paid_member' | 'regular_member' | 'beone_member' | 'bione_member';
 type UserStatus = 'active' | 'suspended' | 'withdrawn';
 
 interface User {
@@ -80,6 +93,7 @@ interface User {
   nickname: string;
   email: string;
   role: UserRole;
+  membershipExpiresAt?: string | null;
   status: UserStatus;
   joinedAt: string;
   lastLogin: string;
@@ -113,15 +127,19 @@ export default function AdminUserManagement() {
   const [availableCourses, setAvailableCourses] = useState<AvailableItem[]>([]);
   const [availableCommunities, setAvailableCommunities] = useState<AvailableItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [roleFilter, setRoleFilter] = useState<string>('ALL');
   const [currentPage, setCurrentPage] = useState(1);
   const ITEMS_PER_PAGE = 50;
   const [isAddUserOpen, setIsAddUserOpen] = useState(false);
-  const [newUser, setNewUser] = useState({ name: '', email: '', role: 'regular_member' as UserRole });
+  const [newUser, setNewUser] = useState({ name: '', email: '', role: 'user' as UserRole });
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [editFormData, setEditFormData] = useState<User | null>(null);
   const [showBulkRoleModal, setShowBulkRoleModal] = useState(false);
   const [selectedBulkRole, setSelectedBulkRole] = useState<UserRole | ''>('');
+  const [showExpireMembershipsModal, setShowExpireMembershipsModal] = useState(false);
+  const [isExpiringMemberships, setIsExpiringMemberships] = useState(false);
+  const [showMigrationSqlModal, setShowMigrationSqlModal] = useState(false);
 
   // Edit Mode States
   const [isBasicInfoEditing, setIsBasicInfoEditing] = useState(false);
@@ -375,6 +393,7 @@ export default function AdminUserManagement() {
           nickname: p.nickname || '',
           email: p.email || '',
           role: (p.role as UserRole) || 'user',
+          membershipExpiresAt: p.membership_expires_at || null,
           status: p.is_deleted ? 'withdrawn' : 'active',
           joinedAt: joinedDate,
           lastLogin: '-',
@@ -403,10 +422,10 @@ export default function AdminUserManagement() {
     loadInitialData();
   }, []);
 
-  // Reset page when search query changes
+  // Reset page when search query or role filter changes
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery]);
+  }, [searchQuery, roleFilter]);
 
   // Sync selected user with URL ID
   useEffect(() => {
@@ -486,13 +505,37 @@ export default function AdminUserManagement() {
 
   const confirmBulkRoleChange = async () => {
     if (selectedIds.length === 0 || !selectedBulkRole) return;
+    const normalizedRole = normalizeUserRole(selectedBulkRole);
+    const defaultExpiry = normalizedRole === 'beone_member' ? LEGACY_BEONE_EXPIRES_AT_ISO : null;
+
     try {
       setIsLoading(true);
-      await Promise.all(selectedIds.map(id => profileService.updateProfile(id, { role: selectedBulkRole as any })));
-      
+      let missingColumnDetected = false;
+
+      await Promise.all(
+        selectedIds.map(async (id) => {
+          try {
+            const res = await sendAdminPost('/api/core-api', {
+              action: 'admin-modify-role',
+              userId: id,
+              role: normalizedRole,
+              membership_expires_at: defaultExpiry,
+            });
+            if (res?.missingExpiryColumn) {
+              missingColumnDetected = true;
+            }
+          } catch {
+            await profileService.updateProfile(id, {
+              role: normalizedRole,
+              membership_expires_at: defaultExpiry,
+            });
+          }
+        })
+      );
+
       const updatedUsers = users.map(u => {
         if (selectedIds.includes(u.id)) {
-          return { ...u, role: selectedBulkRole };
+          return { ...u, role: normalizedRole, membershipExpiresAt: defaultExpiry };
         }
         return u;
       });
@@ -500,12 +543,37 @@ export default function AdminUserManagement() {
       setSelectedIds([]);
       setShowBulkRoleModal(false);
       setSelectedBulkRole('');
-      toast.success(`총 ${selectedIds.length}명 회원의 등급을 [${selectedBulkRole.toUpperCase()}] 등급으로 일괄 변경 완료하였습니다!`);
+      toast.success(
+        `총 ${selectedIds.length}명 회원의 등급을 [${getMemberGradeLabel(normalizedRole)}] 등급으로 일괄 변경 완료하였습니다.`
+      );
+      if (missingColumnDetected) {
+        setShowMigrationSqlModal(true);
+      }
     } catch (error: any) {
       console.error('Bulk role change failed:', error);
       toast.error(`등급 일괄 변경 중 오류가 발생했습니다: ${error.message || ''}`);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleExpireMemberships = async () => {
+    try {
+      setIsExpiringMemberships(true);
+      const res = await sendAdminPost('/api/core-api', {
+        action: 'admin-expire-memberships',
+      });
+      setShowExpireMembershipsModal(false);
+      toast.success(res?.message || '만료 멤버십 일괄 정리가 완료되었습니다.');
+      if (res?.missingExpiryColumn) {
+        setShowMigrationSqlModal(true);
+      }
+      await loadInitialData();
+    } catch (error: any) {
+      console.error('Expire memberships error:', error);
+      toast.error(`만료 멤버십 정리 중 오류: ${error.message || '서버 요청에 실패했습니다.'}`);
+    } finally {
+      setIsExpiringMemberships(false);
     }
   };
 
@@ -549,6 +617,12 @@ export default function AdminUserManagement() {
       return;
     }
 
+    const normalizedRole = normalizeUserRole(editFormData.role);
+    const normalizedExpiry = getEffectiveMembershipExpiresAt(
+      normalizedRole,
+      isAnyMembershipRole(normalizedRole) ? editFormData.membershipExpiresAt : null
+    );
+
     try {
       await profileService.updateProfile(editFormData.id, {
         name: editFormData.name,
@@ -558,15 +632,39 @@ export default function AdminUserManagement() {
         mobile_phone: editFormData.mobile || null,
         phone: editFormData.phone || null,
         address: editFormData.address || null,
-        role: editFormData.role as any,
+        role: normalizedRole,
+        membership_expires_at: normalizedExpiry,
         mileage: Number(editFormData.mileage) || 0
       } as any);
-      
-      const updatedUser = { ...editFormData };
+
+      let missingColumnDetected = false;
+      try {
+        const res = await sendAdminPost('/api/core-api', {
+          action: 'admin-modify-role',
+          userId: editFormData.id,
+          role: normalizedRole,
+          membership_expires_at: normalizedExpiry,
+        });
+        if (res?.missingExpiryColumn) {
+          missingColumnDetected = true;
+        }
+      } catch (serverErr) {
+        console.warn('Server admin-modify-role sync warning:', serverErr);
+      }
+
+      const updatedUser: User = {
+        ...editFormData,
+        role: normalizedRole,
+        membershipExpiresAt: normalizedExpiry,
+      };
       setUsers(users.map(u => u.id === updatedUser.id ? updatedUser : u));
       setSelectedUser(updatedUser);
+      setEditFormData(updatedUser);
       setIsBasicInfoEditing(false);
       toast.success('회원 정보가 수정되었습니다.');
+      if (missingColumnDetected) {
+        setShowMigrationSqlModal(true);
+      }
     } catch (error: any) {
       console.error('Update operation failed:', error);
       const errorMsg = error.message || '회원 정보 수정에 실패했습니다.';
@@ -866,7 +964,31 @@ export default function AdminUserManagement() {
     }
   };
 
+  const expiredMembershipCount = users.filter(
+    (u) => u.status !== 'withdrawn' && isMembershipExpired(u.role, u.membershipExpiresAt)
+  ).length;
+  const legacyBeOneCount = users.filter(
+    (u) => u.status !== 'withdrawn' && normalizeUserRole(u.role) === 'beone_member'
+  ).length;
+  const basicBeOneCount = users.filter(
+    (u) => u.status !== 'withdrawn' && normalizeUserRole(u.role) === 'beone_basic'
+  ).length;
+  const premiumBeOneCount = users.filter(
+    (u) => u.status !== 'withdrawn' && normalizeUserRole(u.role) === 'beone_premium'
+  ).length;
+
   const filteredUsers = users.filter(u => {
+    if (roleFilter !== 'ALL') {
+      const normalized = normalizeUserRole(u.role);
+      if (roleFilter === 'admin_all') {
+        if (normalized !== 'admin' && normalized !== 'super_admin') return false;
+      } else if (roleFilter === 'expired_membership') {
+        if (!isMembershipExpired(u.role, u.membershipExpiresAt)) return false;
+      } else if (normalized !== roleFilter) {
+        return false;
+      }
+    }
+
     const q = searchQuery.trim().toLowerCase();
     if (!q) return true;
     
@@ -997,36 +1119,97 @@ export default function AdminUserManagement() {
                   <div className="space-y-2">
                     <Label className="text-sm text-muted-foreground font-bold">회원 등급 (권한)</Label>
                     {!isBasicInfoEditing ? (
-                      <div className="flex items-center gap-2 p-3 bg-gray-50 rounded-xl min-h-[48px]">
-                        <Badge className={cn(
-                          "px-3 py-1 font-black",
-                          editFormData.role === 'super_admin' ? "bg-red-600 hover:bg-red-600" :
-                          editFormData.role === 'admin' ? "bg-purple-600 hover:bg-purple-600" :
-                          editFormData.role === 'paid_member' ? "bg-blue-600 hover:bg-blue-600" :
-                          editFormData.role === 'regular_member' ? "bg-green-600 hover:bg-green-600" :
-                          (editFormData.role === 'beone_member' || editFormData.role === 'bione_member') ? "bg-emerald-600 hover:bg-emerald-600" :
-                          "bg-gray-400 hover:bg-gray-400"
-                        )}>
-                          {editFormData.role.toUpperCase()}
+                      <div className="flex flex-wrap items-center gap-2 p-3 bg-gray-50 rounded-xl min-h-[48px]">
+                        <Badge className={cn("px-3 py-1 font-black", getMemberGradeMeta(editFormData.role).solidBadgeClassName)}>
+                          {getMemberGradeLabel(editFormData.role)}
                         </Badge>
-                        <span className="text-sm font-bold text-gray-500">
-                          {editFormData.role === 'admin' || editFormData.role === 'super_admin' ? '(관리자)' : '(일반 회원)'}
-                        </span>
+                        {isAnyMembershipRole(editFormData.role) && (() => {
+                          const effectiveExp = getEffectiveMembershipExpiresAt(editFormData.role, editFormData.membershipExpiresAt);
+                          const expired = isMembershipExpired(editFormData.role, editFormData.membershipExpiresAt);
+                          const expText = formatKstDate(effectiveExp);
+                          return (
+                            <span className={cn("text-xs font-bold tabular-nums", expired ? "text-red-600" : "text-gray-500")}>
+                              {expired
+                                ? `만료됨 (${expText || '2026.12.31'})`
+                                : expText
+                                  ? `${expText}까지 유효`
+                                  : '유효기간 무기한'}
+                            </span>
+                          );
+                        })()}
                       </div>
                     ) : (
-                      <Select value={editFormData.role === 'bione_member' ? 'beone_member' : editFormData.role} onValueChange={(val: any) => setEditFormData({ ...editFormData, role: val })}>
-                        <SelectTrigger className="h-12 text-lg"><SelectValue /></SelectTrigger>
+                      <Select
+                        value={normalizeUserRole(editFormData.role)}
+                        onValueChange={(val: any) => {
+                          const nextRole = normalizeUserRole(val);
+                          const nextExpiry =
+                            nextRole === 'beone_member'
+                              ? LEGACY_BEONE_EXPIRES_AT_ISO
+                              : isAnyMembershipRole(nextRole)
+                                ? (editFormData.membershipExpiresAt || null)
+                                : null;
+                          setEditFormData({
+                            ...editFormData,
+                            role: nextRole,
+                            membershipExpiresAt: nextExpiry,
+                          });
+                        }}
+                      >
+                        <SelectTrigger className="h-12 text-base font-bold"><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="user">일반 회원 (USER)</SelectItem>
-                          <SelectItem value="regular_member">정규 회원</SelectItem>
-                          <SelectItem value="paid_member">결제 유료 회원</SelectItem>
-                          <SelectItem value="beone_member">비원 전용 회원</SelectItem>
+                          <SelectItem value="user">일반회원 (USER)</SelectItem>
+                          <SelectItem value="regular_member">정규회원</SelectItem>
+                          <SelectItem value="paid_member">유료회원 (단과강의 구매)</SelectItem>
+                          <SelectItem value="beone_member">비원 전용 회원 (~2026.12.31 한정)</SelectItem>
+                          <SelectItem value="beone_basic">베이직 비원 회원 (신규 멤버십)</SelectItem>
+                          <SelectItem value="beone_premium">프리미엄 비원 회원 (신규 멤버십)</SelectItem>
                           <SelectItem value="admin">일반 관리자 (ADMIN)</SelectItem>
                           <SelectItem value="super_admin">최고 관리자 (SUPER)</SelectItem>
                         </SelectContent>
                       </Select>
                     )}
                   </div>
+                  {isAnyMembershipRole(editFormData.role) && (
+                    <div className="space-y-2">
+                      <Label className="text-sm text-muted-foreground font-bold">멤버십 만료일 (KST)</Label>
+                      {!isBasicInfoEditing ? (
+                        <p className="p-3 bg-gray-50 rounded-xl min-h-[48px] flex items-center text-base font-bold tabular-nums text-gray-800">
+                          {(() => {
+                            const effectiveExp = getEffectiveMembershipExpiresAt(editFormData.role, editFormData.membershipExpiresAt);
+                            return formatKstDate(effectiveExp) ? `${formatKstDate(effectiveExp)} (23:59 KST)` : '무기한 (만료일 미설정)';
+                          })()}
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <Input
+                            type="date"
+                            className="h-12 text-base tabular-nums"
+                            max={normalizeUserRole(editFormData.role) === 'beone_member' ? LEGACY_BEONE_EXPIRES_AT_DATE_INPUT : undefined}
+                            value={isoToKstDateInput(
+                              getEffectiveMembershipExpiresAt(editFormData.role, editFormData.membershipExpiresAt)
+                            )}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              const nextIso = raw ? dateInputToKstEndOfDayIso(raw) : null;
+                              setEditFormData({
+                                ...editFormData,
+                                membershipExpiresAt:
+                                  normalizeUserRole(editFormData.role) === 'beone_member'
+                                    ? (nextIso || LEGACY_BEONE_EXPIRES_AT_ISO)
+                                    : nextIso,
+                              });
+                            }}
+                          />
+                          <p className="text-xs text-slate-500 font-medium">
+                            {normalizeUserRole(editFormData.role) === 'beone_member'
+                              ? '비원 전용 회원은 최대 2026-12-31까지 유효하며, 2027-01-01부터 자동 전환됩니다.'
+                              : '비워두면 만료일 없는 테스트/상시 멤버십으로 유지됩니다.'}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="md:col-span-2 space-y-2">
                     <Label className="text-sm text-muted-foreground font-bold">주소</Label>
                     {!isBasicInfoEditing ? (
@@ -1326,7 +1509,23 @@ export default function AdminUserManagement() {
           <h1 className="text-2xl font-bold text-gray-900">회원 관리</h1>
           <p className="text-gray-500 mt-1">전체 회원 목록 조회 및 권한, 상태를 관리합니다.</p>
         </div>
-        <div className="flex gap-3 w-full md:w-auto">
+        <div className="flex flex-wrap gap-2.5 w-full md:w-auto">
+          <Button
+            variant="outline"
+            className={cn(
+              "gap-2 bg-white font-bold whitespace-nowrap",
+              expiredMembershipCount > 0 ? "border-amber-300 text-amber-800 hover:bg-amber-50" : "border-slate-200 text-slate-700"
+            )}
+            onClick={() => setShowExpireMembershipsModal(true)}
+          >
+            <RefreshCcw className="w-4 h-4" />
+            만료 멤버십 일괄 정리
+            {expiredMembershipCount > 0 && (
+              <span className="ml-0.5 text-xs font-black text-amber-700 tabular-nums">
+                ({expiredMembershipCount})
+              </span>
+            )}
+          </Button>
           <Button variant="outline" className="gap-2 bg-white" onClick={handleExportExcel}>
             <Download className="w-4 h-4" /> 엑셀 다운로드
           </Button>
@@ -1368,11 +1567,14 @@ export default function AdminUserManagement() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="super_admin">슈퍼 어드민</SelectItem>
-                      <SelectItem value="admin">어드민</SelectItem>
+                      <SelectItem value="user">일반회원</SelectItem>
+                      <SelectItem value="regular_member">정규회원</SelectItem>
                       <SelectItem value="paid_member">유료회원</SelectItem>
-                      <SelectItem value="regular_member">일반회원</SelectItem>
-                      <SelectItem value="beone_member">비원아카데미 회원</SelectItem>
+                      <SelectItem value="beone_member">비원 전용 회원 (~2026.12.31)</SelectItem>
+                      <SelectItem value="beone_basic">베이직 비원 회원</SelectItem>
+                      <SelectItem value="beone_premium">프리미엄 비원 회원</SelectItem>
+                      <SelectItem value="admin">어드민</SelectItem>
+                      <SelectItem value="super_admin">슈퍼 어드민</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -1422,7 +1624,7 @@ export default function AdminUserManagement() {
                     onChange={(e) => setSearchQuery(e.target.value)}
                   />
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   {selectedIds.length > 0 && (
                     <div className="flex gap-2 items-center flex-wrap">
                       <Select 
@@ -1432,14 +1634,16 @@ export default function AdminUserManagement() {
                           setShowBulkRoleModal(true);
                         }}
                       >
-                        <SelectTrigger className="h-9 w-44 rounded-xl border-purple-200 text-purple-700 font-black bg-purple-50 hover:bg-purple-100 shrink-0">
+                        <SelectTrigger className="h-9 w-48 rounded-xl border-purple-200 text-purple-700 font-black bg-purple-50 hover:bg-purple-100 shrink-0">
                           <SelectValue placeholder="일괄 등급 변경" />
                         </SelectTrigger>
                         <SelectContent className="bg-white border rounded-xl shadow-lg">
-                          <SelectItem value="user">일반 회원 (USER)</SelectItem>
-                          <SelectItem value="regular_member">정규 회원</SelectItem>
-                          <SelectItem value="paid_member">결제 유료 회원</SelectItem>
-                          <SelectItem value="beone_member">비원아카데미 회원</SelectItem>
+                          <SelectItem value="user">일반회원 (USER)</SelectItem>
+                          <SelectItem value="regular_member">정규회원</SelectItem>
+                          <SelectItem value="paid_member">유료회원</SelectItem>
+                          <SelectItem value="beone_member">비원 전용 (~2026.12.31)</SelectItem>
+                          <SelectItem value="beone_basic">베이직 비원 회원</SelectItem>
+                          <SelectItem value="beone_premium">프리미엄 비원 회원</SelectItem>
                           <SelectItem value="admin">일반 관리자 (ADMIN)</SelectItem>
                         </SelectContent>
                       </Select>
@@ -1464,9 +1668,23 @@ export default function AdminUserManagement() {
                       </Button>
                     </div>
                   )}
-                  <Button variant="ghost" size="sm" className="gap-2">
-                    <Filter className="w-4 h-4" /> 필터
-                  </Button>
+                  <Select value={roleFilter} onValueChange={setRoleFilter}>
+                    <SelectTrigger className="h-9 w-44 rounded-xl bg-white border-gray-200 text-xs font-bold text-gray-700">
+                      <Filter className="w-3.5 h-3.5 mr-1 text-gray-400 shrink-0" />
+                      <SelectValue placeholder="등급 필터" />
+                    </SelectTrigger>
+                    <SelectContent className="bg-white border rounded-xl shadow-lg">
+                      <SelectItem value="ALL">전체 등급</SelectItem>
+                      <SelectItem value="user">일반회원</SelectItem>
+                      <SelectItem value="regular_member">정규회원</SelectItem>
+                      <SelectItem value="paid_member">유료회원</SelectItem>
+                      <SelectItem value="beone_member">비원 전용 (~2026)</SelectItem>
+                      <SelectItem value="beone_basic">베이직 비원</SelectItem>
+                      <SelectItem value="beone_premium">프리미엄 비원</SelectItem>
+                      <SelectItem value="expired_membership">만료 전환 대상</SelectItem>
+                      <SelectItem value="admin_all">관리자</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
             </CardHeader>
@@ -1551,19 +1769,28 @@ export default function AdminUserManagement() {
                                 {user.mobile || '-'}
                               </td>
                               <td className="px-6 py-4">
-                                <Badge className={cn(
-                                  "border-none px-3 py-1 rounded-full text-[11px] font-black",
-                                  user.role === 'super_admin' ? "bg-purple-600 text-white shadow-sm" :
-                                  user.role === 'admin' ? "bg-red-500 text-white shadow-sm" :
-                                  user.role === 'paid_member' ? "bg-blue-100 text-blue-700" :
-                                  (user.role === 'beone_member' || user.role === 'bione_member') ? "bg-green-100 text-green-700" :
-                                  "bg-gray-100 text-gray-500"
-                                )}>
-                                  {user.role === 'super_admin' ? '슈퍼 어드민' :
-                                   user.role === 'admin' ? '어드민' :
-                                   user.role === 'paid_member' ? '유료회원' :
-                                   (user.role === 'beone_member' || user.role === 'bione_member') ? '비원아카데미 회원' : '일반회원'}
-                                </Badge>
+                                <div className="flex flex-col items-start gap-1">
+                                  <Badge className={cn(
+                                    "border-none px-3 py-1 rounded-full text-[11px] font-black whitespace-nowrap",
+                                    getMemberGradeMeta(user.role).badgeClassName
+                                  )}>
+                                    {getMemberGradeLabel(user.role)}
+                                  </Badge>
+                                  {isAnyMembershipRole(user.role) && (() => {
+                                    const effectiveExp = getEffectiveMembershipExpiresAt(user.role, user.membershipExpiresAt);
+                                    const expired = isMembershipExpired(user.role, user.membershipExpiresAt);
+                                    const expStr = formatKstDate(effectiveExp);
+                                    if (!expStr && !expired) return null;
+                                    return (
+                                      <span className={cn(
+                                        "text-[11px] font-bold tabular-nums pl-1",
+                                        expired ? "text-red-600" : "text-slate-400"
+                                      )}>
+                                        {expired ? `만료됨 (${expStr || '2026.12.31'})` : `~${expStr}`}
+                                      </span>
+                                    );
+                                  })()}
+                                </div>
                               </td>
                               <td className="px-6 py-4">
                                 <div className="flex flex-col gap-1">
@@ -1671,37 +1898,53 @@ export default function AdminUserManagement() {
             </CardContent>
           </Card>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <Card className="border-none shadow-sm bg-blue-50">
-              <CardContent className="p-6 flex items-center gap-4">
-                <div className="w-12 h-12 rounded-2xl bg-blue-100 flex items-center justify-center text-blue-600">
-                  <Users className="w-6 h-6" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            <Card className="border border-slate-200/80 shadow-none bg-white">
+              <CardContent className="p-5 flex items-center gap-4">
+                <div className="w-11 h-11 rounded-xl bg-blue-50 flex items-center justify-center text-blue-600 shrink-0">
+                  <Users className="w-5 h-5" />
                 </div>
                 <div>
-                  <p className="text-xs text-blue-600 font-bold">전체 회원</p>
-                  <h3 className="text-xl font-bold text-blue-900">{users.length}명</h3>
+                  <p className="text-xs text-slate-500 font-bold">전체 회원</p>
+                  <h3 className="text-xl font-black text-slate-900 tabular-nums">{users.length.toLocaleString()}명</h3>
                 </div>
               </CardContent>
             </Card>
-            <Card className="border-none shadow-sm bg-orange-50">
-              <CardContent className="p-6 flex items-center gap-4">
-                <div className="w-12 h-12 rounded-2xl bg-orange-100 flex items-center justify-center text-orange-600">
-                  <Clock className="w-6 h-6" />
+            <Card className="border border-slate-200/80 shadow-none bg-white">
+              <CardContent className="p-5 flex items-center gap-4">
+                <div className="w-11 h-11 rounded-xl bg-purple-50 flex items-center justify-center text-purple-600 shrink-0">
+                  <Award className="w-5 h-5" />
                 </div>
                 <div>
-                  <p className="text-xs text-orange-600 font-bold">정지 회원</p>
-                  <h3 className="text-xl font-bold text-orange-900">{users.filter(u => u.status === 'suspended').length}명</h3>
+                  <p className="text-xs text-slate-500 font-bold">유료 회원 (단과)</p>
+                  <h3 className="text-xl font-black text-slate-900 tabular-nums">{users.filter(u => u.role === 'paid_member').length.toLocaleString()}명</h3>
                 </div>
               </CardContent>
             </Card>
-            <Card className="border-none shadow-sm bg-purple-50">
-              <CardContent className="p-6 flex items-center gap-4">
-                <div className="w-12 h-12 rounded-2xl bg-purple-100 flex items-center justify-center text-purple-600">
-                  <Award className="w-6 h-6" />
+            <Card className="border border-slate-200/80 shadow-none bg-white">
+              <CardContent className="p-5 flex items-center gap-4">
+                <div className="w-11 h-11 rounded-xl bg-emerald-50 flex items-center justify-center text-emerald-700 shrink-0">
+                  <Clock className="w-5 h-5" />
                 </div>
                 <div>
-                  <p className="text-xs text-purple-600 font-bold">유료 회원</p>
-                  <h3 className="text-xl font-bold text-purple-900">{users.filter(u => u.role === 'paid_member').length}명</h3>
+                  <p className="text-xs text-slate-500 font-bold">비원 전용 (~2026.12.31)</p>
+                  <h3 className="text-xl font-black text-emerald-800 tabular-nums">{legacyBeOneCount.toLocaleString()}명</h3>
+                </div>
+              </CardContent>
+            </Card>
+            <Card className="border border-slate-200/80 shadow-none bg-white">
+              <CardContent className="p-5 flex items-center gap-4">
+                <div className="w-11 h-11 rounded-xl bg-amber-50 flex items-center justify-center text-amber-700 shrink-0">
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500 font-bold">신규 비원 멤버십</p>
+                  <h3 className="text-xl font-black text-slate-900 tabular-nums">
+                    {(basicBeOneCount + premiumBeOneCount).toLocaleString()}명
+                  </h3>
+                  <p className="text-[11px] font-bold text-slate-500 tabular-nums">
+                    베이직 {basicBeOneCount} · 프리미엄 {premiumBeOneCount}
+                  </p>
                 </div>
               </CardContent>
             </Card>
@@ -2066,17 +2309,16 @@ export default function AdminUserManagement() {
                 회원 등급 일괄 변경 확인
               </h3>
               <p className="text-sm text-gray-500 font-bold leading-relaxed bg-purple-50 p-4 rounded-2xl border border-purple-100">
-                선택하신 <span className="text-purple-750 font-black">{selectedIds.length}명</span>의 회원 등급을{' '}
+                선택하신 <span className="text-purple-750 font-black tabular-nums">{selectedIds.length}명</span>의 회원 등급을{' '}
                 <span className="text-purple-800 font-black underline underline-offset-2">
-                  {selectedBulkRole === 'user' ? '일반 회원 (USER)' :
-                   selectedBulkRole === 'regular_member' ? '정규 회원' :
-                   selectedBulkRole === 'paid_member' ? '결제 유료 회원' :
-                   (selectedBulkRole === 'beone_member' || selectedBulkRole === 'bione_member') ? '비원아카데미 회원' : '일반 관리자 (ADMIN)'}
+                  {getMemberGradeLabel(selectedBulkRole)}
                 </span>
                 (으)로 일괄 변경하시겠습니까?
               </p>
               <p className="text-xs text-slate-400 font-medium">
-                * 이 작업은 해당 회원들의 수강 권한 및 비원 전용 컨텐츠 수강 가능 여부에 즉각적인 영향을 미칩니다.
+                {normalizeUserRole(selectedBulkRole) === 'beone_member'
+                  ? '* 비원 전용 회원은 2026년 12월 31일까지 유효하며, 2027년 1월 1일부터 자동 전환됩니다.'
+                  : '* 이 작업은 해당 회원들의 수강 권한 및 비원 전용 컨텐츠 수강 가능 여부에 즉각적인 영향을 미칩니다.'}
               </p>
             </div>
             <div className="flex gap-4 justify-end pt-2">
@@ -2095,6 +2337,104 @@ export default function AdminUserManagement() {
                 onClick={confirmBulkRoleChange}
               >
                 등급 일괄 변경 실행
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Expire Legacy / Expired Memberships Bulk Sync Modal */}
+      {showExpireMembershipsModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
+          <div className="bg-white rounded-xl p-8 max-w-lg w-full space-y-6 shadow-2xl border border-slate-200">
+            <div className="space-y-3">
+              <h3 className="text-xl font-black text-slate-900 flex items-center gap-2">
+                <RefreshCcw className="w-5 h-5 text-purple-600 shrink-0" />
+                만료 멤버십 일괄 정리
+              </h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                현재 한국시간(KST) 기준으로 유효기간이 지난 멤버십 회원을 일괄 점검하여 등급을 전환합니다.
+              </p>
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2 text-xs text-slate-700">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">기존 비원 전용 회원 (~2026.12.31)</span>
+                  <span className="font-black tabular-nums">{legacyBeOneCount.toLocaleString()}명</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">현재 만료 전환 대상</span>
+                  <span className={cn("font-black tabular-nums", expiredMembershipCount > 0 ? "text-amber-700" : "text-emerald-700")}>
+                    {expiredMembershipCount.toLocaleString()}명
+                  </span>
+                </div>
+                <p className="pt-2 border-t border-slate-200 text-slate-500 leading-relaxed">
+                  • 만료 대상 중 <strong>유료 단과강의 구매 이력이 있는 회원</strong>은 <strong>유료회원</strong>으로 유지 전환됩니다.<br />
+                  • 그 외 만료 회원은 <strong>일반회원</strong>으로 전환됩니다.
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-3 justify-end">
+              <Button
+                variant="outline"
+                disabled={isExpiringMemberships}
+                className="rounded-xl font-bold px-5 h-11"
+                onClick={() => setShowExpireMembershipsModal(false)}
+              >
+                취소
+              </Button>
+              <Button
+                disabled={isExpiringMemberships}
+                className="rounded-xl bg-purple-600 hover:bg-purple-700 font-black px-5 h-11 text-white gap-2"
+                onClick={handleExpireMemberships}
+              >
+                {isExpiringMemberships && <Loader2 className="w-4 h-4 animate-spin" />}
+                일괄 정리 실행
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Missing membership_expires_at Column SQL Helper Modal */}
+      {showMigrationSqlModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
+          <div className="bg-white rounded-xl p-7 max-w-xl w-full space-y-5 shadow-2xl border border-amber-200">
+            <div className="space-y-2">
+              <h3 className="text-lg font-black text-slate-900">DB 만료일 컬럼 마이그레이션 안내</h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                회원 등급은 정상 반영되었으나, Supabase <code className="px-1.5 py-0.5 bg-slate-100 rounded font-mono text-xs">profiles</code> 테이블에{' '}
+                <code className="px-1.5 py-0.5 bg-amber-50 text-amber-800 rounded font-mono text-xs font-bold">membership_expires_at</code> 컬럼이 아직 생성되지 않았습니다.
+                아래 SQL을 Supabase SQL Editor에서 한 번 실행해 주세요.
+              </p>
+            </div>
+            <pre className="bg-slate-900 text-slate-100 p-4 rounded-xl text-xs font-mono overflow-x-auto whitespace-pre-wrap leading-relaxed">
+{`ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS membership_expires_at TIMESTAMPTZ DEFAULT NULL;
+
+UPDATE public.profiles
+SET membership_expires_at = TIMESTAMPTZ '2026-12-31 23:59:59+09'
+WHERE role IN ('beone_member', 'bione_member')
+  AND (membership_expires_at IS NULL OR membership_expires_at > TIMESTAMPTZ '2026-12-31 23:59:59+09');
+
+NOTIFY pgrst, 'reload schema';`}
+            </pre>
+            <div className="flex justify-end gap-3">
+              <Button
+                variant="outline"
+                className="rounded-xl font-bold gap-2"
+                onClick={() => {
+                  navigator.clipboard?.writeText(
+                    `ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS membership_expires_at TIMESTAMPTZ DEFAULT NULL;\nUPDATE public.profiles SET membership_expires_at = TIMESTAMPTZ '2026-12-31 23:59:59+09' WHERE role IN ('beone_member', 'bione_member') AND (membership_expires_at IS NULL OR membership_expires_at > TIMESTAMPTZ '2026-12-31 23:59:59+09');\nNOTIFY pgrst, 'reload schema';`
+                  );
+                  toast.success('마이그레이션 SQL이 클립보드에 복사되었습니다.');
+                }}
+              >
+                <Copy className="w-4 h-4" /> SQL 복사
+              </Button>
+              <Button
+                className="rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold"
+                onClick={() => setShowMigrationSqlModal(false)}
+              >
+                확인
               </Button>
             </div>
           </div>

@@ -1,6 +1,7 @@
 import { supabase } from '@/lib/supabase';
 import { Profile } from '@/types';
 import { DUPLICATE_PHONE_MESSAGE, normalizePhone } from '@/lib/profile';
+import { getEffectiveUserRole, isMembershipExpired } from '@/lib/memberGrades';
 
 /** DB의 휴대폰 번호 고유 인덱스 위반(중복 가입)인지 판별한다. */
 export const isDuplicatePhoneError = (error: any) => {
@@ -75,13 +76,17 @@ export const authService = {
       }
 
       if (data && !error) {
-        const finalRole = (metadataRole === 'super_admin' || metadataRole === 'admin')
-          ? metadataRole
-          : (data.role || 'user');
+        let resolvedProfile: Profile = {
+          ...data,
+          role:
+            metadataRole === 'super_admin' || metadataRole === 'admin'
+              ? metadataRole
+              : (data.role || 'user'),
+        };
 
         // Self-Healing / Syncing metadata to database if missing in profiles table
         const metadata = session.user.user_metadata;
-        const needsUpdate = 
+        const needsUpdate =
           (!data.nickname && metadata?.nickname) ||
           (!data.gender && metadata?.gender) ||
           (!data.birthdate && metadata?.birthdate) ||
@@ -105,14 +110,51 @@ export const authService = {
               .select()
               .single();
             if (!updateError && updatedProfile) {
-              return { ...updatedProfile, role: finalRole };
+              resolvedProfile = { ...updatedProfile, role: resolvedProfile.role };
             }
           } catch (err) {
             console.error('Error auto-syncing profile metadata to DB:', err);
           }
         }
-        
-        return { ...data, role: finalRole };
+
+        // 만료된 멤버십(예: 2027-01-01 KST 이후 기존 비원 전용 회원 또는 만료일 경과 멤버십)은
+        // 접속 즉시 서버에서 유료강의 구매 이력을 확인해 paid_member 또는 user로 자동 전환한다.
+        if (isMembershipExpired(resolvedProfile.role, resolvedProfile.membership_expires_at)) {
+          try {
+            const syncRes = await fetch('/api/core-api', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(session.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+              },
+              body: JSON.stringify({
+                action: 'sync-membership-expiry',
+                userId: session.user.id,
+              }),
+            });
+            if (syncRes.ok) {
+              const syncJson = await syncRes.json().catch(() => null);
+              if (syncJson?.status === 'success' && syncJson?.profile) {
+                resolvedProfile = {
+                  ...resolvedProfile,
+                  ...syncJson.profile,
+                };
+              }
+            }
+          } catch (syncErr) {
+            console.warn('Auto membership expiry sync failed, applying local effective role:', syncErr);
+          }
+
+          // 서버 동기화가 일시 실패하더라도 만료된 멤버십 권한이 유출되지 않도록 안전 차단
+          if (isMembershipExpired(resolvedProfile.role, resolvedProfile.membership_expires_at)) {
+            resolvedProfile = {
+              ...resolvedProfile,
+              role: getEffectiveUserRole(resolvedProfile.role, resolvedProfile.membership_expires_at),
+            };
+          }
+        }
+
+        return resolvedProfile;
       }
 
       // Fallback if profile not found but session exists

@@ -275,8 +275,8 @@ export default function AdminStudentManagement() {
       // Format data for Excel
       const excelData = filteredEnrollments.map((item, index) => ({
         'No': index + 1,
+        '닉네임': item.profile?.nickname || item.profile?.name || '닉네임 없음',
         '이름': item.profile?.name || '이름 없음',
-        '닉네임': item.profile?.nickname || '닉네임 없음',
         '이메일주소': item.profile?.email || '-',
         '휴대폰번호': getPhoneNumber(item.profile),
         '수강 등록일': formatDate(item.created_at),
@@ -289,8 +289,8 @@ export default function AdminStudentManagement() {
       // Column widths helper
       const max_widths = [
         { wch: 6 },  // No
-        { wch: 15 }, // 이름
         { wch: 15 }, // 닉네임
+        { wch: 15 }, // 이름
         { wch: 25 }, // 이메일주소
         { wch: 18 }, // 휴대폰번호
         { wch: 15 }, // 수강 등록일
@@ -332,10 +332,10 @@ export default function AdminStudentManagement() {
       return;
     }
 
-    // Sort students alphabetically by name as requested: "이름별로 정렬될 수 있도록 해줘."
+    // 닉네임 우선 표기 정책에 따라 닉네임(없으면 실명) 기준으로 가나다순 정렬
     const sortedEnrollments = [...filteredEnrollments].sort((a, b) => {
-      const nameA = a.profile?.name || '';
-      const nameB = b.profile?.name || '';
+      const nameA = a.profile?.nickname || a.profile?.name || '';
+      const nameB = b.profile?.nickname || b.profile?.name || '';
       return nameA.localeCompare(nameB, 'ko');
     });
 
@@ -344,7 +344,7 @@ export default function AdminStudentManagement() {
     const courseDates = formatCourseDates(selectedCourse.start_date, selectedCourse.end_date);
 
     // Build the HTML template for students list
-    // Column format: No | 이름 | 닉네임 | 휴대폰 번호 | 수강 등록일 | 출석 체크(반복되는 행은 빈칸) | 비고
+    // Column format: No | 닉네임 | 이름 | 휴대폰 번호 | 수강 등록일 | 출석 체크(반복되는 행은 빈칸) | 비고
     const courseAttendance = attendanceMap[selectedCourseId] || {};
     const studentsHTML = sortedEnrollments.map((item, index) => {
       const status = courseAttendance[item.user_id] || '';
@@ -359,8 +359,8 @@ export default function AdminStudentManagement() {
       return `
         <tr>
           <td style="font-weight: bold; color: #475569;">${index + 1}</td>
-          <td style="font-weight: 800; font-size: 14px; text-align: left; padding-left: 15px;">${item.profile?.name || '이름 없음'}</td>
-          <td>${item.profile?.nickname || '닉네임 없음'}</td>
+          <td style="font-weight: 800; font-size: 14px; text-align: left; padding-left: 15px;">${item.profile?.nickname || item.profile?.name || '닉네임 없음'}</td>
+          <td>${item.profile?.name || '이름 없음'}</td>
           <td>${getPhoneNumber(item.profile)}</td>
           <td>${formatDate(item.created_at)}</td>
           <td class="attendance-cell" style="font-weight: bold; color: ${statusColor};">${displayStatus}</td>
@@ -505,8 +505,8 @@ export default function AdminStudentManagement() {
               <thead>
                 <tr>
                   <th style="width: 45px;">No</th>
-                  <th style="width: 110px;">이름</th>
-                  <th style="width: 100px;">닉네임</th>
+                  <th style="width: 110px;">닉네임</th>
+                  <th style="width: 100px;">이름</th>
                   <th style="width: 130px;">휴대폰 번호</th>
                   <th style="width: 115px;">수강 등록일</th>
                   <th class="attendance-cell">출석여부</th>
@@ -751,8 +751,8 @@ export default function AdminStudentManagement() {
                 <thead>
                   <tr className="border-b border-slate-100 bg-slate-50/50">
                     <th className={`py-3.5 px-4 text-center text-xs font-black text-slate-500 uppercase tracking-wider ${selectedCourseId === 'all' ? 'w-[6%]' : 'w-[8%]'}`}>No</th>
-                    <th className={`py-3.5 px-3 text-left text-xs font-black text-slate-500 uppercase tracking-wider ${selectedCourseId === 'all' ? 'w-[11%]' : 'w-[13%]'}`}>이름</th>
                     <th className={`py-3.5 px-3 text-left text-xs font-black text-slate-500 uppercase tracking-wider ${selectedCourseId === 'all' ? 'w-[13%]' : 'w-[15%]'}`}>닉네임</th>
+                    <th className={`py-3.5 px-3 text-left text-xs font-black text-slate-500 uppercase tracking-wider ${selectedCourseId === 'all' ? 'w-[11%]' : 'w-[13%]'}`}>이름</th>
                     <th className={`py-3.5 px-3 text-left text-xs font-black text-slate-500 uppercase tracking-wider ${selectedCourseId === 'all' ? 'w-[28%]' : 'w-[32%]'}`}>연락처 (이메일/연락처)</th>
                     <th className={`py-3.5 px-3 text-left text-xs font-black text-slate-500 uppercase tracking-wider w-[24%]`}>수강 기간 (등록일/만료일)</th>
                     {selectedCourseId === 'all' && (
@@ -771,11 +771,11 @@ export default function AdminStudentManagement() {
                         <td className="py-3.5 px-4 text-center text-sm font-bold text-slate-400 truncate">
                           {filteredEnrollments.length - index}
                         </td>
-                        <td className="py-3.5 px-3 text-sm font-extrabold text-slate-900 truncate" title={item.profile?.name || ''}>
-                          {item.profile?.name || '이름 없음'}
+                        <td className="py-3.5 px-3 text-sm font-extrabold text-slate-900 truncate" title={item.profile?.nickname || item.profile?.name || ''}>
+                          {item.profile?.nickname || item.profile?.name || '닉네임 없음'}
                         </td>
-                        <td className="py-3.5 px-3 text-sm font-semibold text-slate-600 truncate" title={item.profile?.nickname || ''}>
-                          {item.profile?.nickname || '닉네임 없음'}
+                        <td className="py-3.5 px-3 text-sm font-semibold text-slate-600 truncate" title={item.profile?.name || ''}>
+                          {item.profile?.name || '이름 없음'}
                         </td>
                         <td className="py-3.5 px-3 text-sm truncate">
                           <div className="font-semibold text-slate-900 truncate" title={item.profile?.email || ''}>
@@ -831,7 +831,7 @@ export default function AdminStudentManagement() {
               <p className="font-black text-slate-900">💡 강의별 수강생 출석부 출력 가이드</p>
               <p className="text-xs text-slate-500 font-bold mt-1">
                 출석부 출력 기능을 사용하시려면 상단 필터에서 '전체 강의 목록' 대신 특정 강의를 선택해주세요. <br />
-                강의를 선택하시면 해당 강의 수강생들이 이름 가나다 순으로 자동 정렬된 출석 체크 시트가 새창에 구성됩니다.
+                강의를 선택하시면 해당 강의 수강생들이 닉네임 가나다 순으로 자동 정렬된 출석 체크 시트가 새창에 구성됩니다.
               </p>
             </div>
           </div>
@@ -876,7 +876,7 @@ export default function AdminStudentManagement() {
               <Input
                 value={attendanceSearchQuery}
                 onChange={(e) => setAttendanceSearchQuery(e.target.value)}
-                placeholder="이름으로 수강생 검색..."
+                placeholder="닉네임 또는 이름으로 수강생 검색..."
                 className="pl-10 h-10 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold placeholder-slate-400 focus-visible:ring-2 focus-visible:ring-emerald-500"
               />
             </div>
@@ -885,7 +885,11 @@ export default function AdminStudentManagement() {
               onClick={() => handleMarkAllPresent(filteredEnrollments.filter(item => {
                 if (attendanceSearchQuery.trim() !== '') {
                   const q = attendanceSearchQuery.toLowerCase();
-                  return item.profile?.name?.toLowerCase().includes(q) || false;
+                  return (
+                    item.profile?.nickname?.toLowerCase().includes(q) ||
+                    item.profile?.name?.toLowerCase().includes(q) ||
+                    false
+                  );
                 }
                 return true;
               }))}
@@ -901,7 +905,11 @@ export default function AdminStudentManagement() {
             {filteredEnrollments.filter(item => {
               if (attendanceSearchQuery.trim() !== '') {
                 const q = attendanceSearchQuery.toLowerCase();
-                return item.profile?.name?.toLowerCase().includes(q) || false;
+                return (
+                  item.profile?.nickname?.toLowerCase().includes(q) ||
+                  item.profile?.name?.toLowerCase().includes(q) ||
+                  false
+                );
               }
               return true;
             }).length === 0 ? (
@@ -912,13 +920,18 @@ export default function AdminStudentManagement() {
               filteredEnrollments.filter(item => {
                 if (attendanceSearchQuery.trim() !== '') {
                   const q = attendanceSearchQuery.toLowerCase();
-                  return item.profile?.name?.toLowerCase().includes(q) || false;
+                  return (
+                    item.profile?.nickname?.toLowerCase().includes(q) ||
+                    item.profile?.name?.toLowerCase().includes(q) ||
+                    false
+                  );
                 }
                 return true;
               }).map((item) => {
                 const userId = item.user_id;
                 if (!userId) return null;
                 const currentStatus = tempAttendance[userId] || '미체크';
+                const displayName = item.profile?.nickname || item.profile?.name || '이름 없음';
 
                 return (
                   <div 
@@ -927,13 +940,13 @@ export default function AdminStudentManagement() {
                   >
                     <div className="flex items-center gap-3">
                       <div className="w-9 h-9 bg-purple-100 text-purple-700 rounded-full flex items-center justify-center font-black text-sm shrink-0">
-                        {item.profile?.name?.[0] || '수'}
+                        {displayName[0] || '수'}
                       </div>
                       <div>
                         <div className="font-extrabold text-slate-800 text-sm">
-                          {item.profile?.name || '이름 없음'}
-                          {item.profile?.nickname && (
-                            <span className="text-slate-400 font-bold text-xs ml-1.5">({item.profile.nickname})</span>
+                          {displayName}
+                          {item.profile?.nickname && item.profile?.name && item.profile.name !== item.profile.nickname && (
+                            <span className="text-slate-400 font-bold text-xs ml-1.5">({item.profile.name})</span>
                           )}
                         </div>
                         <div className="text-[11px] text-slate-400 font-bold font-mono mt-0.5">

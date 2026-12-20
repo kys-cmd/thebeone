@@ -1046,7 +1046,9 @@ export const communityService = {
         if (profile) {
           memberMap.set(profile.id, {
             id: profile.id,
-            name: profile.name || '알 수 없음',
+            name: profile.nickname || profile.name || '알 수 없음',
+            nickname: profile.nickname || '',
+            realName: profile.name || '',
             email: profile.email,
             avatarUrl: profile.avatar_url,
             joinedAt: e.created_at,
@@ -1062,7 +1064,9 @@ export const communityService = {
         if (profile) {
           memberMap.set(profile.id, {
             id: profile.id,
-            name: profile.name || '알 수 없음',
+            name: profile.nickname || profile.name || '알 수 없음',
+            nickname: profile.nickname || '',
+            realName: profile.name || '',
             email: profile.email,
             avatarUrl: profile.avatar_url,
             joinedAt: m.joined_at || new Date().toISOString(),
@@ -1086,7 +1090,7 @@ export const communityService = {
     const { data: users, error } = await supabase
       .from('profiles')
       .select('id, name, nickname, email, avatar_url')
-      .or(`name.ilike.%${query}%,email.ilike.%${query}%`)
+      .or(`nickname.ilike.%${query}%,name.ilike.%${query}%,email.ilike.%${query}%`)
       .limit(10);
 
     if (error) throw error;

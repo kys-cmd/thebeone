@@ -53,10 +53,12 @@ const MILEAGE_PRESETS = [1000, 3000, 5000, 10000, 30000, 50000];
 
 const ROLE_LABELS: Record<string, string> = {
   user: '일반회원',
-  regular_member: '정회원',
+  regular_member: '정규회원',
   paid_member: '유료회원',
-  beone_member: '비원회원',
-  bione_member: '비원회원',
+  beone_member: '비원 전용 (~2026)',
+  bione_member: '비원 전용 (~2026)',
+  beone_basic: '베이직 비원',
+  beone_premium: '프리미엄 비원',
   admin: '관리자',
   super_admin: '최고관리자',
 };
@@ -421,7 +423,8 @@ export default function CouponMileageManagement() {
   const filteredMembersForCoupon = useMemo(() => {
     const q = couponMemberSearch.trim().toLowerCase();
     return members.filter((m) => {
-      if (couponRoleFilter !== 'ALL' && m.role !== couponRoleFilter) return false;
+      const normalizedRole = m.role === 'bione_member' ? 'beone_member' : m.role;
+      if (couponRoleFilter !== 'ALL' && normalizedRole !== couponRoleFilter) return false;
       if (!q) return true;
       return (
         m.name.toLowerCase().includes(q) ||
@@ -436,7 +439,8 @@ export default function CouponMileageManagement() {
   const filteredMembersForMileage = useMemo(() => {
     const q = mileageMemberSearch.trim().toLowerCase();
     return members.filter((m) => {
-      if (mileageRoleFilter !== 'ALL' && m.role !== mileageRoleFilter) return false;
+      const normalizedRole = m.role === 'bione_member' ? 'beone_member' : m.role;
+      if (mileageRoleFilter !== 'ALL' && normalizedRole !== mileageRoleFilter) return false;
       if (!q) return true;
       return (
         m.name.toLowerCase().includes(q) ||
@@ -1378,9 +1382,11 @@ export default function CouponMileageManagement() {
                   >
                     <option value="ALL">전체 등급 ({members.length}명)</option>
                     <option value="user">일반회원</option>
-                    <option value="regular_member">정회원</option>
+                    <option value="regular_member">정규회원</option>
                     <option value="paid_member">유료회원</option>
-                    <option value="beone_member">비원회원</option>
+                    <option value="beone_member">비원 전용 (~2026)</option>
+                    <option value="beone_basic">베이직 비원</option>
+                    <option value="beone_premium">프리미엄 비원</option>
                     <option value="admin">관리자</option>
                   </select>
                 </div>
@@ -1440,7 +1446,10 @@ export default function CouponMileageManagement() {
                             <div className="min-w-0">
                               <div className="flex items-center gap-2">
                                 <span className="text-sm font-black text-slate-900 truncate">
-                                  {member.name || member.nickname || '이름없음'}
+                                  {member.nickname || member.name || '이름없음'}
+                                  {member.nickname && member.name && member.name !== member.nickname && (
+                                    <span className="text-xs font-semibold text-slate-400 ml-1">({member.name})</span>
+                                  )}
                                 </span>
                                 <Badge variant="outline" className="text-[10px] font-bold border-slate-200 px-1.5 py-0">
                                   {ROLE_LABELS[member.role] || member.role}
@@ -1617,7 +1626,10 @@ export default function CouponMileageManagement() {
                             <div className="min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="text-sm font-black text-slate-900 truncate">
-                                  {member.name || member.nickname || '이름없음'}
+                                  {member.nickname || member.name || '이름없음'}
+                                  {member.nickname && member.name && member.name !== member.nickname && (
+                                    <span className="text-xs font-semibold text-slate-400 ml-1">({member.name})</span>
+                                  )}
                                 </span>
                                 <Badge variant="outline" className="text-[10px] font-bold border-slate-200 px-1.5 py-0">
                                   {ROLE_LABELS[member.role] || member.role}
@@ -2105,9 +2117,11 @@ export default function CouponMileageManagement() {
                     >
                       <option value="ALL">전체 등급 ({members.length}명)</option>
                       <option value="user">일반회원</option>
-                      <option value="regular_member">정회원</option>
+                      <option value="regular_member">정규회원</option>
                       <option value="paid_member">유료회원</option>
-                      <option value="beone_member">비원회원</option>
+                      <option value="beone_member">비원 전용 (~2026)</option>
+                      <option value="beone_basic">베이직 비원</option>
+                      <option value="beone_premium">프리미엄 비원</option>
                       <option value="admin">관리자</option>
                     </select>
                   </div>
@@ -2162,7 +2176,10 @@ export default function CouponMileageManagement() {
                             <div className="min-w-0">
                               <div className="flex items-center gap-2">
                                 <span className="text-sm font-black text-slate-900 truncate">
-                                  {member.name || member.nickname || '이름없음'}
+                                  {member.nickname || member.name || '이름없음'}
+                                  {member.nickname && member.name && member.name !== member.nickname && (
+                                    <span className="text-xs font-semibold text-slate-400 ml-1">({member.name})</span>
+                                  )}
                                 </span>
                                 <Badge variant="outline" className="text-[10px] font-bold border-slate-200 px-1.5 py-0">
                                   {ROLE_LABELS[member.role] || member.role}
@@ -2247,7 +2264,7 @@ export default function CouponMileageManagement() {
                     <Input
                       value={mileageStudentMemberSearch}
                       onChange={(e) => setMileageStudentMemberSearch(e.target.value)}
-                      placeholder="조회된 강의 수강자 내 이름, 이메일, 연락처 검색..."
+                      placeholder="조회된 강의 수강자 내 닉네임, 이름, 이메일, 연락처 검색..."
                       className="pl-9 h-10 rounded-lg border-slate-200 text-sm font-bold"
                     />
                   </div>
@@ -2321,7 +2338,10 @@ export default function CouponMileageManagement() {
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <span className="text-sm font-black text-slate-900 truncate">
-                                    {member.name || member.nickname || '이름없음'}
+                                    {member.nickname || member.name || '이름없음'}
+                                    {member.nickname && member.name && member.name !== member.nickname && (
+                                      <span className="text-xs font-semibold text-slate-400 ml-1">({member.name})</span>
+                                    )}
                                   </span>
                                   <Badge
                                     className={`text-[10px] font-black border-none px-1.5 py-0 rounded ${

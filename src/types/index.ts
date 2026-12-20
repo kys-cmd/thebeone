@@ -1,4 +1,5 @@
-export type UserRole = 'super_admin' | 'admin' | 'user' | 'paid_member' | 'regular_member' | 'beone_member' | 'bione_member';
+import type { UserRole } from '@/lib/memberGrades';
+export type { UserRole };
 
 export interface Profile {
   id: string;
@@ -7,6 +8,7 @@ export interface Profile {
   email: string;
   avatar_url: string | null;
   role: UserRole;
+  membership_expires_at?: string | null;
   gender: string | null;
   birthdate: string | null;
   mobile_phone: string | null;

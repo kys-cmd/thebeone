@@ -262,7 +262,7 @@ export default function AdminCommunityManagement() {
     // 로컬 상태에서만 먼저 제거 (낙관적 업데이트)
     const originalMembers = [...members];
     const member = members.find(m => m.id === memberId);
-    const memberName = member ? member.name : '이 멤버';
+    const memberName = member ? (member.nickname || member.name) : '이 멤버';
 
     try {
       setMembers(prev => prev.filter(m => m.id !== memberId));
@@ -516,9 +516,9 @@ export default function AdminCommunityManagement() {
                           <div className="relative shrink-0">
                             <div className="w-10 h-10 rounded-full bg-gradient-to-br from-purple-100 to-purple-50 flex items-center justify-center text-purple-700 font-bold border-2 border-white shadow-sm overflow-hidden text-sm">
                               {member.avatarUrl ? (
-                                <img src={member.avatarUrl} alt={member.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                                <img src={member.avatarUrl} alt={member.nickname || member.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                               ) : (
-                                member.name.substring(0, 1)
+                                (member.nickname || member.name || '회').substring(0, 1)
                               )}
                             </div>
                             {member.source === 'course' && (

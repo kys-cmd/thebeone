@@ -19,7 +19,7 @@ export const profileService = {
     const cleanedUpdates = { ...updates };
     
     // Explicitly handle fields that should be NULL instead of empty strings
-    const fieldsToNullify = ['birthdate', 'gender', 'mobile_phone', 'phone', 'address', 'nickname', 'avatar_url'];
+    const fieldsToNullify = ['birthdate', 'gender', 'mobile_phone', 'phone', 'address', 'nickname', 'avatar_url', 'membership_expires_at'];
     fieldsToNullify.forEach(field => {
       if (cleanedUpdates[field as keyof typeof cleanedUpdates] === '') {
         (cleanedUpdates as any)[field] = null;
@@ -27,12 +27,31 @@ export const profileService = {
     });
     
     // 1. Update the profiles table
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('profiles')
       .update(cleanedUpdates)
       .eq('id', id)
       .select()
       .single();
+
+    if (error) {
+      const errText = `${error.message || ''} ${error.details || ''} ${error.code || ''}`.toLowerCase();
+      if (
+        Object.prototype.hasOwnProperty.call(cleanedUpdates, 'membership_expires_at') &&
+        errText.includes('membership_expires_at')
+      ) {
+        const retryUpdates = { ...cleanedUpdates };
+        delete (retryUpdates as any).membership_expires_at;
+        const retryRes = await supabase
+          .from('profiles')
+          .update(retryUpdates)
+          .eq('id', id)
+          .select()
+          .single();
+        data = retryRes.data;
+        error = retryRes.error;
+      }
+    }
     
     if (error) {
       console.error('Database Profile Update Error:', error);

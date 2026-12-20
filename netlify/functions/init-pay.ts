@@ -100,7 +100,13 @@ export const handler: Handler = async (event) => {
           error_message: msg,
         });
 
-        if (msg.includes("마일리지")) {
+        if (
+          msg.includes("마일리지") ||
+          msg.includes("멤버십") ||
+          msg.includes("중복") ||
+          msg.includes("단독") ||
+          msg.includes("모집")
+        ) {
           return {
             statusCode: 400,
             headers: corsHeaders,

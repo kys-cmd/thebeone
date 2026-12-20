@@ -995,23 +995,29 @@ export default function AdminCourseEditor() {
                                 {(() => {
                                   const grade = courseInfo.min_member_grade === 'bione_member' ? 'beone_member' : courseInfo.min_member_grade;
                                   switch (grade) {
-                                    case "beone_member": return "비원아카데미 회원";
+                                    case "beone_premium": return "프리미엄 비원 회원";
+                                    case "beone_basic": return "베이직 비원 회원 (프리미엄 포함)";
+                                    case "beone_member": return "비원 전용 회원 (~2026.12.31)";
                                     case "paid_member": return "유료 회원";
-                                    case "regular_member": return "일반 회원";
-                                    case "user": return "회원";
+                                    case "regular_member": return "정규 회원";
+                                    case "user": return "일반 회원";
                                     default: return grade || "회원 등급 선택";
                                   }
                                 })()}
                               </SelectValue>
                             </SelectTrigger>
                             <SelectContent>
-                              <SelectItem value="beone_member">비원아카데미 회원</SelectItem>
+                              <SelectItem value="beone_premium">프리미엄 비원 회원 (전용)</SelectItem>
+                              <SelectItem value="beone_basic">베이직 비원 회원 (프리미엄 포함)</SelectItem>
+                              <SelectItem value="beone_member">비원 전용 회원 (~2026.12.31 한정)</SelectItem>
                               <SelectItem value="paid_member">유료 회원</SelectItem>
-                              <SelectItem value="regular_member">일반 회원</SelectItem>
-                              <SelectItem value="user">회원</SelectItem>
+                              <SelectItem value="regular_member">정규 회원</SelectItem>
+                              <SelectItem value="user">일반 회원</SelectItem>
                             </SelectContent>
                           </Select>
-                          <p className="text-xs text-purple-600 font-bold">선택하신 등급과 같거나 높은 등급을 가진 회원이 강의 진행 및 비원 전용 컨텐츠 학습을 시작할 수 있습니다.</p>
+                          <p className="text-xs text-purple-600 font-bold">
+                            베이직/프리미엄 비원 멤버십과 기존 비원 전용 회원(~2026.12.31)은 권한이 분리되어 운영됩니다. 프리미엄 비원은 베이직 비원 전용 강의를 함께 이용할 수 있습니다.
+                          </p>
                         </div>
                       )}
 
@@ -2325,7 +2331,7 @@ export default function AdminCourseEditor() {
                                       className="border-gray-300 data-[state=checked]:bg-purple-600 data-[state=checked]:border-purple-600"
                                     />
                                   </th>
-                                  <th className="px-6 py-3 text-left font-bold text-gray-500 text-xs uppercase tracking-wider">이름 (닉네임)</th>
+                                  <th className="px-6 py-3 text-left font-bold text-gray-500 text-xs uppercase tracking-wider">닉네임 (이름)</th>
                                   <th className="px-6 py-3 text-left font-bold text-gray-500 text-xs uppercase tracking-wider">이메일</th>
                                   <th className="px-6 py-3 text-left font-bold text-gray-500 text-xs uppercase tracking-wider">휴대폰 번호</th>
                                   <th className="px-6 py-3 text-left font-bold text-gray-500 text-xs uppercase tracking-wider">역할</th>
@@ -2346,7 +2352,8 @@ export default function AdminCourseEditor() {
                                       />
                                     </td>
                                     <td className="px-6 py-4 font-black text-gray-800">
-                                      {member.name || '이름 없음'} {member.nickname ? `(${member.nickname})` : ''}
+                                      {member.nickname || member.name || '이름 없음'}{' '}
+                                      {member.nickname && member.name && member.name !== member.nickname ? `(${member.name})` : ''}
                                     </td>
                                     <td className="px-6 py-4 text-gray-500 font-medium">
                                       {member.email || '-'}
