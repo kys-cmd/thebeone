@@ -35,6 +35,7 @@ import {
   hasAnyActiveBeOneMembership,
   isAnyMembershipRole,
   isBeOneMembershipCourse,
+  normalizeUserRole,
 } from '@/lib/memberGrades';
 import { Progress } from '@/components/ui/progress';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -860,23 +861,72 @@ export default function MyPage() {
                 <div className="min-w-0 flex-1">
                    <h2 className="text-lg sm:text-xl lg:text-2xl font-black text-gray-900 truncate">{user?.nickname || user?.name || '수강생'} 님</h2>
                    <p className="text-gray-400 font-bold text-xs sm:text-sm truncate mt-0.5">{user?.email}</p>
-                   {user && (
-                     <p className="text-xs font-bold text-purple-700 mt-1.5 flex flex-wrap items-center lg:justify-center gap-x-1.5 gap-y-0.5">
-                       <span>{getMemberGradeLabel(user.role)}</span>
-                       {isAnyMembershipRole(user.role) && (() => {
-                         const expiry = formatKstDate(
-                           getEffectiveMembershipExpiresAt(user.role, user.membership_expires_at)
-                         );
-                         if (!expiry) return null;
-                         return (
-                           <>
-                             <span className="text-gray-300" aria-hidden="true">·</span>
-                             <span className="text-gray-500 tabular-nums">{expiry}까지 유효</span>
-                           </>
-                         );
-                       })()}
-                     </p>
-                   )}
+                   {user && (() => {
+                     const normalizedRole = normalizeUserRole(user.role);
+                     const expiry = isAnyMembershipRole(normalizedRole)
+                       ? formatKstDate(
+                           getEffectiveMembershipExpiresAt(normalizedRole, user.membership_expires_at)
+                         )
+                       : null;
+                     const yearLabel =
+                       normalizedRole === 'beone_member'
+                         ? '2026년 등급'
+                         : normalizedRole === 'beone_basic' || normalizedRole === 'beone_premium'
+                           ? '2027년 등급'
+                           : null;
+                     const toneClasses =
+                       normalizedRole === 'beone_member'
+                         ? {
+                             box: 'bg-emerald-50 border-emerald-200',
+                             year: 'bg-emerald-600 text-white',
+                             title: 'text-emerald-900',
+                             expiry: 'text-emerald-700',
+                           }
+                         : normalizedRole === 'beone_basic'
+                           ? {
+                               box: 'bg-sky-50 border-sky-200',
+                               year: 'bg-sky-600 text-white',
+                               title: 'text-sky-900',
+                               expiry: 'text-sky-700',
+                             }
+                           : normalizedRole === 'beone_premium'
+                             ? {
+                                 box: 'bg-purple-50 border-purple-200',
+                                 year: 'bg-purple-600 text-white',
+                                 title: 'text-purple-900',
+                                 expiry: 'text-purple-700',
+                               }
+                             : {
+                                 box: 'bg-slate-50 border-slate-200',
+                                 year: 'bg-slate-700 text-white',
+                                 title: 'text-slate-900',
+                                 expiry: 'text-slate-500',
+                               };
+
+                     return (
+                       <div
+                         className={`mt-3 rounded-xl border px-3.5 py-3 flex flex-col items-start lg:items-center gap-1.5 ${toneClasses.box}`}
+                       >
+                         {yearLabel && (
+                           <span
+                             className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-black tracking-tight ${toneClasses.year}`}
+                           >
+                             {yearLabel}
+                           </span>
+                         )}
+                         <span className={`text-base sm:text-lg font-black leading-tight tracking-tight ${toneClasses.title}`}>
+                           {getMemberGradeLabel(normalizedRole)}
+                         </span>
+                         {expiry && (
+                           <span className={`text-xs font-bold tabular-nums ${toneClasses.expiry}`}>
+                             {(normalizedRole === 'beone_basic' || normalizedRole === 'beone_premium') && expiry === '2027.01.31'
+                               ? '2027.01.01 ~ 2027.01.31'
+                               : `${expiry}까지 유효`}
+                           </span>
+                         )}
+                       </div>
+                     );
+                   })()}
                 </div>
              </div>
 

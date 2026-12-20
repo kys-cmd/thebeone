@@ -69,7 +69,9 @@ export const MEMBERSHIP_SALES_OPEN_YMD = "2026-12-21";
 export const MEMBERSHIP_SALES_OPEN_ISO = "2026-12-21T00:00:00+09:00";
 export const MEMBERSHIP_SALES_OPEN_MS = Date.parse(MEMBERSHIP_SALES_OPEN_ISO);
 
-/** 한시적 멤버십 자동 이용 만료일: 2027년 1월 31일 23:59:59 KST */
+/** 한시적 멤버십 이용 기간 고정: 2027년 1월 1일 00:00:00 ~ 2027년 1월 31일 23:59:59 KST */
+export const MEMBERSHIP_FIXED_STARTS_YMD = "2027-01-01";
+export const MEMBERSHIP_FIXED_STARTS_ISO = "2027-01-01T00:00:00+09:00";
 export const MEMBERSHIP_FIXED_ENDS_YMD = "2027-01-31";
 export const MEMBERSHIP_FIXED_ENDS_ISO = "2027-01-31T23:59:59+09:00";
 export const MEMBERSHIP_FIXED_PERIOD_LABEL = "2027년 1월 멤버십 비용";
@@ -81,16 +83,16 @@ export function isMembershipSalesOpen(_nowMs: number = Date.now()): boolean {
 export const DEFAULT_MEMBERSHIP_SETTINGS: MembershipSystemSettings = {
   pageImageUrl: "",
   pageTitle: "비원아카데미 멤버십",
-  pageNotice: "결제 완료 즉시 2027년 1월 31일까지 해당 멤버십을 이용하실 수 있습니다.",
+  pageNotice: "결제일과 관계없이 2027년 1월 1일부터 2027년 1월 31일까지 해당 멤버십을 이용하실 수 있습니다.",
   basic: {
     tier: "beone_basic",
     name: "베이직 비원 회원",
     enabled: true,
     periodLabel: MEMBERSHIP_FIXED_PERIOD_LABEL,
     price: 49000,
-    startsAt: MEMBERSHIP_SALES_OPEN_YMD,
+    startsAt: MEMBERSHIP_FIXED_STARTS_YMD,
     endsAt: MEMBERSHIP_FIXED_ENDS_YMD,
-    summary: "비원아카데미 베이직 멤버십 (2026.12.21 ~ 2027.01.31)",
+    summary: "비원아카데미 베이직 멤버십 (2027.01.01 ~ 2027.01.31)",
     hotspot: {
       topPct: 68,
       leftPct: 12,
@@ -105,9 +107,9 @@ export const DEFAULT_MEMBERSHIP_SETTINGS: MembershipSystemSettings = {
     enabled: true,
     periodLabel: MEMBERSHIP_FIXED_PERIOD_LABEL,
     price: 99000,
-    startsAt: MEMBERSHIP_SALES_OPEN_YMD,
+    startsAt: MEMBERSHIP_FIXED_STARTS_YMD,
     endsAt: MEMBERSHIP_FIXED_ENDS_YMD,
-    summary: "비원아카데미 프리미엄 멤버십 (2026.12.21 ~ 2027.01.31)",
+    summary: "비원아카데미 프리미엄 멤버십 (2027.01.01 ~ 2027.01.31)",
     hotspot: {
       topPct: 68,
       leftPct: 52,
@@ -163,7 +165,7 @@ export function normalizePlanSetting(
     enabled: true,
     periodLabel: MEMBERSHIP_FIXED_PERIOD_LABEL,
     price: Number.isFinite(parsedPrice) && source.price !== undefined && source.price !== "" ? parsedPrice : fallback.price,
-    startsAt: MEMBERSHIP_SALES_OPEN_YMD,
+    startsAt: MEMBERSHIP_FIXED_STARTS_YMD,
     endsAt: MEMBERSHIP_FIXED_ENDS_YMD,
     summary: fallback.summary,
     hotspot: {
@@ -309,7 +311,7 @@ export function extractMembershipMetaFromOrder(
   const rangeMatch = orderNameStr.match(/\[(\d{4}-\d{2}-\d{2})~(\d{4}-\d{2}-\d{2})\]/);
   const periodMatch = orderNameStr.match(/\(([^)]+)\)/);
 
-  const startsAt =
+  const rawStartsAt =
     extractYmdFromIsoOrDate(order?.membership_starts_at) ||
     extractYmdFromIsoOrDate(rawMeta?.startsAt) ||
     extractYmdFromIsoOrDate(rawMeta?.startsAtIso) ||
@@ -320,6 +322,11 @@ export function extractMembershipMetaFromOrder(
     extractYmdFromIsoOrDate(rawMeta?.endsAt) ||
     extractYmdFromIsoOrDate(rawMeta?.endsAtIso) ||
     (rangeMatch ? rangeMatch[2] : fallbackPlan.endsAt);
+
+  const startsAt =
+    endsAt === MEMBERSHIP_FIXED_ENDS_YMD && rawStartsAt < MEMBERSHIP_FIXED_STARTS_YMD
+      ? MEMBERSHIP_FIXED_STARTS_YMD
+      : rawStartsAt;
 
   const rawPeriodLabel =
     String(order?.membership_period_label || rawMeta?.periodLabel || (periodMatch ? periodMatch[1] : "") || fallbackPlan.periodLabel).trim();
