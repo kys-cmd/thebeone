@@ -6,6 +6,14 @@ import { Profile } from '@/types';
  */
 
 export const DUPLICATE_PHONE_MESSAGE = '동일한 연락처가 존재합니다. 아이디 찾기로 회원 정보를 찾아주세요.';
+export const DUPLICATE_EMAIL_MESSAGE = '이미 가입된 이메일입니다. 로그인하거나 비밀번호 찾기를 이용해 주세요.';
+export const AUTH_ONLY_EMAIL_MESSAGE = '이미 인증 시스템에 등록된 이메일(탈퇴·미완료 계정)입니다. 다른 이메일을 사용하거나 관리자에게 문의해 주세요.';
+
+/** 이메일 공백 제거 및 소문자 정규화. */
+export const normalizeEmail = (value?: string | null) => (value || '').trim().toLowerCase();
+
+/** 기본 이메일 형식 검증. */
+export const isValidEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalizeEmail(value));
 
 /** 저장 형식(하이픈 유무)에 관계없이 비교할 수 있도록 숫자만 남긴다. */
 export const normalizePhone = (value?: string | null) => (value || '').replace(/[^0-9]/g, '');

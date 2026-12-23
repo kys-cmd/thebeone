@@ -1,6 +1,13 @@
 import { supabase } from '@/lib/supabase';
 import { Profile } from '@/types';
-import { DUPLICATE_PHONE_MESSAGE, normalizePhone } from '@/lib/profile';
+import {
+  AUTH_ONLY_EMAIL_MESSAGE,
+  DUPLICATE_EMAIL_MESSAGE,
+  DUPLICATE_PHONE_MESSAGE,
+  isValidEmail,
+  normalizeEmail,
+  normalizePhone,
+} from '@/lib/profile';
 import { getEffectiveUserRole, isMembershipExpired } from '@/lib/memberGrades';
 
 /** DB의 휴대폰 번호 고유 인덱스 위반(중복 가입)인지 판별한다. */
@@ -11,6 +18,18 @@ export const isDuplicatePhoneError = (error: any) => {
     return target.includes('phone');
   }
   return false;
+};
+
+/** Supabase Auth 이메일 중복 가입 오류인지 판별한다. */
+export const isDuplicateEmailError = (error: any) => {
+  if (!error) return false;
+  const msg = `${error.message || ''} ${error.code || ''}`.toLowerCase();
+  return (
+    msg.includes('user already registered') ||
+    msg.includes('already been registered') ||
+    msg.includes('user_already_exists') ||
+    msg.includes('email_exists')
+  );
 };
 
 export const authService = {
@@ -265,14 +284,70 @@ export const authService = {
     return !!result.duplicated;
   },
 
+  /**
+   * 이메일이 이미 가입되어 있는지(profiles 및 Supabase Auth) 확인한다.
+   */
+  async checkEmailAvailability(email: string): Promise<{
+    duplicated: boolean;
+    reason: 'registered' | 'auth_only' | null;
+    message: string;
+  }> {
+    const normalized = normalizeEmail(email);
+    if (!normalized) {
+      throw new Error('이메일을 입력해 주세요.');
+    }
+    if (!isValidEmail(normalized)) {
+      throw new Error('올바른 이메일 형식을 입력해 주세요.');
+    }
+
+    const response = await fetch('/api/auth/check-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: normalized })
+    });
+
+    const result = await response.json().catch(() => null);
+    if (!response.ok || result?.status !== 'success') {
+      throw new Error(result?.message || '이메일 중복 확인에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+    }
+
+    const duplicated = !!result.duplicated;
+    const reason =
+      result.reason === 'registered' || result.reason === 'auth_only'
+        ? result.reason
+        : duplicated
+          ? 'registered'
+          : null;
+    const message =
+      result.message ||
+      (reason === 'auth_only'
+        ? AUTH_ONLY_EMAIL_MESSAGE
+        : duplicated
+          ? DUPLICATE_EMAIL_MESSAGE
+          : '사용 가능한 이메일입니다.');
+
+    return { duplicated, reason, message };
+  },
+
   async signUp(email: string, password: string, fullName: string, nickname?: string, phone?: string, gender?: string, birthdate?: string) {
+    const normalizedEmail = normalizeEmail(email);
+    if (!isValidEmail(normalizedEmail)) {
+      throw new Error('올바른 이메일 형식을 입력해 주세요.');
+    }
+
+    // 이메일(profiles + auth.users) 중복 여부 사전 확인
+    const emailCheck = await this.checkEmailAvailability(normalizedEmail);
+    if (emailCheck.duplicated) {
+      throw new Error(emailCheck.message || DUPLICATE_EMAIL_MESSAGE);
+    }
+
     // 휴대폰 번호가 회원 식별 Key이므로 계정을 만들기 전에 중복 여부부터 확인한다.
     if (phone && await this.isPhoneTaken(phone)) {
       throw new Error(DUPLICATE_PHONE_MESSAGE);
     }
 
     const { data, error } = await supabase.auth.signUp({
-      email,
+      email: normalizedEmail,
       password,
       options: {
         data: {
@@ -285,7 +360,12 @@ export const authService = {
       }
     });
     
-    if (error) throw error;
+    if (error) {
+      if (isDuplicateEmailError(error)) {
+        throw new Error(DUPLICATE_EMAIL_MESSAGE);
+      }
+      throw error;
+    }
     
     if (data.user) {
       // Create or update profile record to satisfy foreign key constraints and save full user details
@@ -295,7 +375,7 @@ export const authService = {
           id: data.user.id,
           name: fullName,
           nickname: nickname || null,
-          email: email,
+          email: normalizedEmail,
           role: 'user',
           gender: gender || null,
           birthdate: birthdate || null,

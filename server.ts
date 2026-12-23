@@ -3978,6 +3978,89 @@ async function startServer() {
     }
   });
 
+  // ENDPOINT: Check whether an email address is already registered (profiles + auth.users).
+  app.post("/api/auth/check-email", async (req, res) => {
+    try {
+      const normalizedEmail = String(req.body?.email || "").trim().toLowerCase();
+      if (!normalizedEmail) {
+        return res.status(400).json({ status: "error", message: "이메일을 입력해 주세요." });
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalizedEmail)) {
+        return res.status(400).json({ status: "error", message: "올바른 이메일 형식이 아닙니다." });
+      }
+
+      if (!supabaseAdmin) {
+        return res.status(500).json({ status: "error", message: "Supabase가 바인딩되지 않았습니다." });
+      }
+
+      const escapedEmail = normalizedEmail.replace(/[\\%_]/g, "\\$&");
+      const { data: profileMatches, error: profileErr } = await supabaseAdmin
+        .from("profiles")
+        .select("id, email, is_deleted")
+        .ilike("email", escapedEmail);
+
+      if (profileErr) {
+        console.error("[Check Email] Error querying profiles:", profileErr);
+        return res.status(500).json({ status: "error", message: "데이터베이스 조회 중 오류가 발생했습니다." });
+      }
+
+      const hasActiveProfile = (profileMatches || []).some(
+        (profile: any) =>
+          !profile.is_deleted &&
+          String(profile.email || "").trim().toLowerCase() === normalizedEmail
+      );
+
+      if (hasActiveProfile) {
+        return res.json({
+          status: "success",
+          duplicated: true,
+          reason: "registered",
+          message: "이미 가입된 이메일입니다. 로그인하거나 비밀번호 찾기를 이용해 주세요.",
+        });
+      }
+
+      // Check Supabase Auth (`auth.users`) across all pages so deleted/orphan/incomplete accounts are detected too.
+      let existsInAuth = false;
+      const perPage = 1000;
+      const maxPages = 20;
+      for (let page = 1; page <= maxPages; page++) {
+        const { data: authPage, error: authErr } = await supabaseAdmin.auth.admin.listUsers({
+          page,
+          perPage,
+        });
+        if (authErr) {
+          console.error("[Check Email] Error listing auth users:", authErr);
+          return res.status(500).json({ status: "error", message: "인증 정보 조회 중 오류가 발생했습니다." });
+        }
+        const users = authPage?.users || [];
+        if (users.some((u: any) => String(u.email || "").trim().toLowerCase() === normalizedEmail)) {
+          existsInAuth = true;
+          break;
+        }
+        if (users.length < perPage) break;
+      }
+
+      if (existsInAuth) {
+        return res.json({
+          status: "success",
+          duplicated: true,
+          reason: "auth_only",
+          message: "이미 인증 시스템에 등록된 이메일(탈퇴·미완료 계정)입니다. 다른 이메일을 사용하거나 관리자에게 문의해 주세요.",
+        });
+      }
+
+      return res.json({
+        status: "success",
+        duplicated: false,
+        reason: null,
+        message: "사용 가능한 이메일입니다.",
+      });
+    } catch (e: any) {
+      console.error("[Check Email] Unexpected exception:", e);
+      return res.status(500).json({ status: "error", message: e.message || "서버 통신 장애가 일어났습니다." });
+    }
+  });
+
   // ENDPOINT: Find registered email (아이디 찾기) by matching name and phone number
   app.post("/api/auth/find-email", async (req, res) => {
     console.log("POST /api/auth/find-email called");

@@ -5,15 +5,19 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
-import { ChevronRight, Info } from 'lucide-react';
-import { authService } from '@/services/authService';
+import { CheckCircle2, ChevronRight, Info, Loader2 } from 'lucide-react';
+import { authService, isDuplicateEmailError } from '@/services/authService';
 import { useAuthStore } from '@/store/useAuthStore';
 import {
+  AUTH_ONLY_EMAIL_MESSAGE,
+  DUPLICATE_EMAIL_MESSAGE,
   DUPLICATE_PHONE_MESSAGE,
   PROFILE_COMPLETION_PATH,
   formatPhoneNumber,
   isProfileIncomplete,
+  isValidEmail,
   isValidMobilePhone,
+  normalizeEmail,
 } from '@/lib/profile';
 import { toast } from 'sonner';
 
@@ -23,6 +27,10 @@ export default function Register() {
   const [loading, setLoading] = useState(false);
   const [oauthErrorDetail, setOauthErrorDetail] = useState<string | null>(null);
   const [duplicatePhone, setDuplicatePhone] = useState(false);
+  const [emailCheckStatus, setEmailCheckStatus] = useState<'idle' | 'checking' | 'available' | 'duplicate'>('idle');
+  const [emailDuplicateReason, setEmailDuplicateReason] = useState<'registered' | 'auth_only' | null>(null);
+  const [emailCheckMessage, setEmailCheckMessage] = useState('');
+  const [checkedEmail, setCheckedEmail] = useState('');
   
   const inviteParam = new URLSearchParams(window.location.search).get('invite');
   const [formData, setFormData] = useState({
@@ -124,13 +132,58 @@ export default function Register() {
     }
   };
 
+  const handleCheckEmail = async () => {
+    const normalized = normalizeEmail(formData.email);
+    if (!normalized) {
+      toast.error('확인할 이메일(ID)을 먼저 입력해 주세요.');
+      return;
+    }
+    if (!isValidEmail(normalized)) {
+      toast.error('올바른 이메일 형식을 입력해 주세요.');
+      return;
+    }
+
+    setEmailCheckStatus('checking');
+    setEmailDuplicateReason(null);
+    setEmailCheckMessage('');
+    try {
+      const result = await authService.checkEmailAvailability(normalized);
+      setCheckedEmail(normalized);
+      if (result.duplicated) {
+        setEmailCheckStatus('duplicate');
+        setEmailDuplicateReason(result.reason);
+        setEmailCheckMessage(result.message);
+        toast.error(result.message);
+      } else {
+        setEmailCheckStatus('available');
+        setEmailDuplicateReason(null);
+        setEmailCheckMessage(result.message || '사용 가능한 이메일입니다.');
+        toast.success('사용 가능한 이메일입니다.');
+      }
+    } catch (error: any) {
+      setEmailCheckStatus('idle');
+      toast.error(error?.message || '이메일 중복 확인 중 오류가 발생했습니다.');
+    }
+  };
+
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setDuplicatePhone(false);
 
+    const normalizedEmail = normalizeEmail(formData.email);
+
     // 필수 입력값 검증
-    if (!formData.email.trim()) {
+    if (!normalizedEmail) {
       return toast.error('이메일(ID)은 필수 입력 항목입니다.');
+    }
+    if (!isValidEmail(normalizedEmail)) {
+      return toast.error('올바른 이메일 형식을 입력해 주세요.');
+    }
+    if (emailCheckStatus === 'duplicate' && checkedEmail === normalizedEmail) {
+      return toast.error(emailCheckMessage || DUPLICATE_EMAIL_MESSAGE);
+    }
+    if (emailCheckStatus !== 'available' || checkedEmail !== normalizedEmail) {
+      return toast.error('이메일 중복 확인 버튼을 눌러 사용 가능 여부를 확인해 주세요.');
     }
     if (!formData.fullName.trim()) {
       return toast.error('실명은 필수 입력 항목입니다.');
@@ -164,9 +217,9 @@ export default function Register() {
     }
     setLoading(true);
     try {
-      // signUp이 계정을 만들기 전에 휴대폰 번호 중복 여부를 먼저 확인한다.
+      // signUp이 계정을 만들기 전에 이메일 및 휴대폰 번호 중복 여부를 다시 확인한다.
       await authService.signUp(
-        formData.email,
+        normalizedEmail,
         formData.password,
         formData.fullName,
         formData.nickname,
@@ -181,6 +234,18 @@ export default function Register() {
       if (message === DUPLICATE_PHONE_MESSAGE) {
         setDuplicatePhone(true);
         toast.error(DUPLICATE_PHONE_MESSAGE);
+      } else if (
+        message === DUPLICATE_EMAIL_MESSAGE ||
+        message === AUTH_ONLY_EMAIL_MESSAGE ||
+        isDuplicateEmailError(error)
+      ) {
+        const displayMsg =
+          message === AUTH_ONLY_EMAIL_MESSAGE ? AUTH_ONLY_EMAIL_MESSAGE : DUPLICATE_EMAIL_MESSAGE;
+        setCheckedEmail(normalizedEmail);
+        setEmailCheckStatus('duplicate');
+        setEmailDuplicateReason(message === AUTH_ONLY_EMAIL_MESSAGE ? 'auth_only' : 'registered');
+        setEmailCheckMessage(displayMsg);
+        toast.error(displayMsg);
       } else {
         toast.error('회원가입에 실패했습니다: ' + message);
       }
@@ -276,16 +341,73 @@ export default function Register() {
         {/* Detailed Form */}
         <form onSubmit={handleRegister} className="space-y-6 sm:space-y-8">
            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-5 sm:gap-y-8">
-              <div className="space-y-2">
+              <div className="space-y-2 md:col-span-2">
                  <Label className="text-xs font-black text-gray-500 pl-1">이메일(ID)</Label>
-                 <Input 
-                   required
-                   type="email"
-                   value={formData.email || ''}
-                   onChange={(e) => setFormData({...formData, email: e.target.value})}
-                   placeholder="example@email.com" 
-                   className="h-14 bg-gray-50 border-gray-50 rounded-xl focus-visible:ring-purple-600 font-bold" 
-                 />
+                 <div className="flex items-stretch gap-2">
+                   <Input 
+                     required
+                     type="email"
+                     value={formData.email || ''}
+                     onChange={(e) => {
+                       setFormData({...formData, email: e.target.value});
+                       setEmailCheckStatus('idle');
+                       setEmailDuplicateReason(null);
+                       setEmailCheckMessage('');
+                     }}
+                     placeholder="example@email.com" 
+                     aria-invalid={emailCheckStatus === 'duplicate'}
+                     className={`h-14 flex-1 rounded-xl font-bold ${
+                       emailCheckStatus === 'duplicate'
+                         ? 'bg-red-50 border-red-200 focus-visible:ring-red-500'
+                         : emailCheckStatus === 'available'
+                           ? 'bg-emerald-50/60 border-emerald-200 focus-visible:ring-emerald-500'
+                           : 'bg-gray-50 border-gray-50 focus-visible:ring-purple-600'
+                     }`} 
+                   />
+                   <Button
+                     type="button"
+                     onClick={handleCheckEmail}
+                     disabled={emailCheckStatus === 'checking' || loading}
+                     variant="outline"
+                     className={`h-14 px-4 sm:px-5 rounded-xl font-black text-xs sm:text-sm shrink-0 whitespace-nowrap transition-colors ${
+                       emailCheckStatus === 'available'
+                         ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800'
+                         : 'border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100 hover:text-purple-800'
+                     }`}
+                   >
+                     {emailCheckStatus === 'checking' ? (
+                       <>
+                         <Loader2 className="w-4 h-4 animate-spin mr-1" />
+                         확인 중
+                       </>
+                     ) : emailCheckStatus === 'available' ? (
+                       <>
+                         <CheckCircle2 className="w-4 h-4 mr-1" />
+                         확인 완료
+                       </>
+                     ) : (
+                       '중복 확인'
+                     )}
+                   </Button>
+                 </div>
+                 {emailCheckStatus === 'available' && (
+                   <p className="text-[11px] font-bold text-emerald-600 leading-relaxed pl-1">
+                     {emailCheckMessage || '사용 가능한 이메일입니다.'}
+                   </p>
+                 )}
+                 {emailCheckStatus === 'duplicate' && (
+                   <p className="text-[11px] font-bold text-red-600 leading-relaxed pl-1">
+                     {emailCheckMessage}{' '}
+                     {emailDuplicateReason !== 'auth_only' && (
+                       <Link
+                         to={inviteParam ? `/auth/login?invite=${inviteParam}` : '/auth/login'}
+                         className="underline font-black text-red-700 hover:text-red-800"
+                       >
+                         로그인으로 이동
+                       </Link>
+                     )}
+                   </p>
+                 )}
               </div>
               <div className="space-y-2">
                  <Label className="text-xs font-black text-gray-500 pl-1">실명(이름)</Label>
@@ -294,6 +416,16 @@ export default function Register() {
                   value={formData.fullName || ''}
                   onChange={(e) => setFormData({...formData, fullName: e.target.value})}
                   placeholder="실명을 입력하세요" 
+                  className="h-14 bg-gray-50 border-gray-50 rounded-xl focus-visible:ring-purple-600 font-bold" 
+                />
+              </div>
+              <div className="space-y-2">
+                 <Label className="text-xs font-black text-gray-500 pl-1">닉네임(활동명)</Label>
+                 <Input 
+                  required
+                  value={formData.nickname || ''}
+                  onChange={(e) => setFormData({...formData, nickname: e.target.value})}
+                  placeholder="커뮤니티 활동명" 
                   className="h-14 bg-gray-50 border-gray-50 rounded-xl focus-visible:ring-purple-600 font-bold" 
                 />
               </div>
@@ -316,16 +448,6 @@ export default function Register() {
                   value={formData.confirmPassword || ''}
                   onChange={(e) => setFormData({...formData, confirmPassword: e.target.value})}
                   placeholder="비밀번호 재입력" 
-                  className="h-14 bg-gray-50 border-gray-50 rounded-xl focus-visible:ring-purple-600 font-bold" 
-                />
-              </div>
-              <div className="space-y-2">
-                 <Label className="text-xs font-black text-gray-500 pl-1">닉네임(활동명)</Label>
-                 <Input 
-                  required
-                  value={formData.nickname || ''}
-                  onChange={(e) => setFormData({...formData, nickname: e.target.value})}
-                  placeholder="커뮤니티 활동명" 
                   className="h-14 bg-gray-50 border-gray-50 rounded-xl focus-visible:ring-purple-600 font-bold" 
                 />
               </div>
@@ -359,7 +481,17 @@ export default function Register() {
                   </p>
                 )}
               </div>
-              <div className="space-y-4">
+              <div className="space-y-2">
+                 <Label className="text-xs font-black text-gray-500 pl-1">생년월일</Label>
+                 <Input 
+                  required
+                  type="date"
+                  value={formData.birthday || ''}
+                  onChange={(e) => setFormData({...formData, birthday: e.target.value})}
+                  className="h-14 bg-gray-50 border-gray-50 rounded-xl focus-visible:ring-purple-600 font-bold" 
+                />
+              </div>
+              <div className="space-y-4 md:col-span-2">
                  <Label className="text-xs font-black text-gray-500 pl-1">성별</Label>
                  <RadioGroup 
                    value={formData.gender} 
@@ -375,16 +507,6 @@ export default function Register() {
                      <Label htmlFor="female" className="font-bold cursor-pointer">여성</Label>
                    </div>
                  </RadioGroup>
-              </div>
-              <div className="space-y-2">
-                 <Label className="text-xs font-black text-gray-500 pl-1">생년월일</Label>
-                 <Input 
-                  required
-                  type="date"
-                  value={formData.birthday || ''}
-                  onChange={(e) => setFormData({...formData, birthday: e.target.value})}
-                  className="h-14 bg-gray-50 border-gray-50 rounded-xl focus-visible:ring-purple-600 font-bold" 
-                />
               </div>
            </div>
 

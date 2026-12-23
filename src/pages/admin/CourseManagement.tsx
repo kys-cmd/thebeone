@@ -49,16 +49,42 @@ export default function AdminCourseManagement() {
         Object.assign(enrollmentCounts, adminCountStats.counts);
         Object.assign(refundedCounts, adminCountStats.refundedCounts);
       } else {
-        const [{ data: enrollmentsData, error: enrollmentsError }, { data: ordersData }] = await Promise.all([
-          supabase
+        let serverCountsLoaded = false;
+        try {
+          const serverCounts = await courseService.getCourseEnrollmentCounts(
+            coursesData.map((c) => c.id)
+          );
+          if (serverCounts && typeof serverCounts === 'object') {
+            Object.assign(enrollmentCounts, serverCounts);
+            serverCountsLoaded = true;
+          }
+        } catch (fallbackErr) {
+          console.warn('[CourseManagement] Server public enrollment count fallback failed:', fallbackErr);
+        }
+
+        const ordersRes = await supabase
+          .from('orders')
+          .select('course_id, user_id, status, is_deleted')
+          .in('status', ['COMPLETED', 'PAID', 'CANCELLED', 'REFUNDED', 'CANCELED', 'completed', 'paid', 'cancelled', 'refunded', 'canceled']);
+        let ordersData: any[] | null = ordersRes.data;
+        if (ordersRes.error) {
+          const ordersFb = await supabase
+            .from('orders')
+            .select('course_id, user_id, status')
+            .in('status', ['COMPLETED', 'PAID', 'CANCELLED', 'REFUNDED', 'CANCELED', 'completed', 'paid', 'cancelled', 'refunded', 'canceled']);
+          ordersData = ordersFb.data;
+        }
+
+        let enrollmentsData: any[] | null = null;
+        let enrollmentsError: any = null;
+        if (!serverCountsLoaded) {
+          const enrRes = await supabase
             .from('enrollments')
             .select('course_id, user_id, status')
-            .eq('is_deleted', false),
-          supabase
-            .from('orders')
-            .select('course_id, user_id, status, is_deleted')
-            .in('status', ['COMPLETED', 'PAID', 'CANCELLED', 'REFUNDED', 'CANCELED', 'completed', 'paid', 'cancelled', 'refunded', 'canceled']),
-        ]);
+            .eq('is_deleted', false);
+          enrollmentsData = enrRes.data;
+          enrollmentsError = enrRes.error;
+        }
 
         const activePaidPairs = new Set<string>();
         const refundedPairs = new Set<string>();
@@ -74,7 +100,7 @@ export default function AdminCourseManagement() {
         }
 
         const activeUsersByCourse: Record<string, Set<string>> = {};
-        if (!enrollmentsError && enrollmentsData) {
+        if (!serverCountsLoaded && !enrollmentsError && enrollmentsData) {
           enrollmentsData.forEach((item: any) => {
             if (!item.course_id) return;
             if (REVOKED_STATUSES.has(String(item.status || '').trim().toLowerCase())) return;
@@ -85,16 +111,15 @@ export default function AdminCourseManagement() {
             }
             activeUsersByCourse[item.course_id].add(item.user_id || String(Math.random()));
           });
+          Object.entries(activeUsersByCourse).forEach(([cId, userSet]) => {
+            enrollmentCounts[cId] = userSet.size;
+          });
         }
-
-        Object.entries(activeUsersByCourse).forEach(([cId, userSet]) => {
-          enrollmentCounts[cId] = userSet.size;
-        });
 
         const refundedUsersByCourse: Record<string, Set<string>> = {};
         refundedPairs.forEach((pairKey) => {
           const [uId, cId] = pairKey.split('::');
-          if (!activeUsersByCourse[cId]?.has(uId)) {
+          if (!activePaidPairs.has(pairKey) && !activeUsersByCourse[cId]?.has(uId)) {
             if (!refundedUsersByCourse[cId]) refundedUsersByCourse[cId] = new Set();
             refundedUsersByCourse[cId].add(uId);
           }
@@ -276,7 +301,7 @@ export default function AdminCourseManagement() {
                         <div className="flex flex-wrap items-center gap-6 mt-4">
                           <div className="flex items-center gap-1.5 text-sm text-gray-600">
                             <Users className="w-4 h-4" />
-                            <span>{course.enrolledCount ?? 0}명 수강 등록</span>
+                            <span>{course.enrolledCount ?? 0}명 등록 수강생</span>
                             {(course.refundedCount ?? 0) > 0 && (
                               <span className="text-xs text-gray-400">
                                 (환불 {course.refundedCount}명 제외)

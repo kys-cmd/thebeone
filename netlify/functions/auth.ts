@@ -176,6 +176,108 @@ export const handler: Handler = async (event) => {
       };
     }
 
+    // Route: Check duplicated email (/api/auth/check-email)
+    // profiles 테이블과 Supabase Auth(auth.users) 전체 페이지를 모두 확인한다.
+    if (reqPath.endsWith("check-email")) {
+      const normalizedEmail = String(body?.email || "").trim().toLowerCase();
+      if (!normalizedEmail) {
+        return {
+          statusCode: 400,
+          headers: responseHeaders,
+          body: JSON.stringify({ status: "error", message: "이메일을 입력해 주세요." })
+        };
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalizedEmail)) {
+        return {
+          statusCode: 400,
+          headers: responseHeaders,
+          body: JSON.stringify({ status: "error", message: "올바른 이메일 형식이 아닙니다." })
+        };
+      }
+
+      const escapedEmail = normalizedEmail.replace(/[\\%_]/g, "\\$&");
+      const { data: profileMatches, error: profileErr } = await supabaseAdmin
+        .from("profiles")
+        .select("id, email, is_deleted")
+        .ilike("email", escapedEmail);
+
+      if (profileErr) {
+        console.error("[Check Email] Error querying profiles:", profileErr);
+        return {
+          statusCode: 500,
+          headers: responseHeaders,
+          body: JSON.stringify({ status: "error", message: "데이터베이스 조회 중 오류가 발생했습니다." })
+        };
+      }
+
+      const hasActiveProfile = (profileMatches || []).some(
+        (profile: any) =>
+          !profile.is_deleted &&
+          String(profile.email || "").trim().toLowerCase() === normalizedEmail
+      );
+
+      if (hasActiveProfile) {
+        return {
+          statusCode: 200,
+          headers: responseHeaders,
+          body: JSON.stringify({
+            status: "success",
+            duplicated: true,
+            reason: "registered",
+            message: "이미 가입된 이메일입니다. 로그인하거나 비밀번호 찾기를 이용해 주세요."
+          })
+        };
+      }
+
+      let existsInAuth = false;
+      const perPage = 1000;
+      const maxPages = 20;
+      for (let page = 1; page <= maxPages; page++) {
+        const { data: authPage, error: authErr } = await supabaseAdmin.auth.admin.listUsers({
+          page,
+          perPage
+        });
+        if (authErr) {
+          console.error("[Check Email] Error listing auth users:", authErr);
+          return {
+            statusCode: 500,
+            headers: responseHeaders,
+            body: JSON.stringify({ status: "error", message: "인증 정보 조회 중 오류가 발생했습니다." })
+          };
+        }
+        const users = authPage?.users || [];
+        if (users.some((u: any) => String(u.email || "").trim().toLowerCase() === normalizedEmail)) {
+          existsInAuth = true;
+          break;
+        }
+        if (users.length < perPage) break;
+      }
+
+      if (existsInAuth) {
+        return {
+          statusCode: 200,
+          headers: responseHeaders,
+          body: JSON.stringify({
+            status: "success",
+            duplicated: true,
+            reason: "auth_only",
+            message: "이미 인증 시스템에 등록된 이메일(탈퇴·미완료 계정)입니다. 다른 이메일을 사용하거나 관리자에게 문의해 주세요."
+          })
+        };
+      }
+
+      return {
+        statusCode: 200,
+        headers: responseHeaders,
+        body: JSON.stringify({
+          status: "success",
+          duplicated: false,
+          reason: null,
+          message: "사용 가능한 이메일입니다."
+        })
+      };
+    }
+
     // Route: Find email (/api/auth/find-email)
     if (reqPath.endsWith("find-email")) {
       const { name, mobile } = body;

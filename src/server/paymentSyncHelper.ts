@@ -1631,6 +1631,34 @@ let lastGlobalReconcileMs = 0;
  * for the same `(user_id, course_id)`. Also normalizes legacy half-revoked rows (`status='expired'`
  * with `is_deleted=false`) so every count/roster query stays accurate.
  */
+const POSTGREST_PAGE_SIZE = 1000;
+const POSTGREST_MAX_PAGES = 50;
+
+/**
+ * Fetch all rows from a PostgREST query using deterministic `.range()` pagination
+ * so results are never silently truncated at Supabase's default 1,000-row cap.
+ */
+async function fetchAllRowsPaged<T = any>(
+  buildQuery: (from: number, to: number) => any,
+  pageSize: number = POSTGREST_PAGE_SIZE,
+  maxPages: number = POSTGREST_MAX_PAGES
+): Promise<{ data: T[]; error: any }> {
+  const allRows: T[] = [];
+  for (let page = 0; page < maxPages; page++) {
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const res = await buildQuery(from, to);
+    if (res?.error) {
+      return { data: allRows, error: res.error };
+    }
+    const batch: T[] = Array.isArray(res?.data) ? res.data : [];
+    if (batch.length === 0) break;
+    allRows.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+  return { data: allRows, error: null };
+}
+
 export async function reconcileRefundedCourseEnrollments(
   supabaseAdmin: SupabaseClient,
   options?: { targetUserId?: string }
@@ -1638,26 +1666,33 @@ export async function reconcileRefundedCourseEnrollments(
   let revokedCount = 0;
 
   try {
-    let enrollQuery = supabaseAdmin
-      .from("enrollments")
-      .select("id, user_id, course_id, status, is_deleted, created_at")
-      .eq("is_deleted", false)
-      .limit(5000);
-
-    if (options?.targetUserId) {
-      enrollQuery = enrollQuery.eq("user_id", options.targetUserId);
-    }
-
-    let { data: nonDeletedEnrollments, error: enrollErr } = await enrollQuery;
-    if (enrollErr && isMissingColumnError(enrollErr)) {
-      let fallbackQuery = supabaseAdmin
-        .from("enrollments")
-        .select("id, user_id, course_id, status, created_at")
-        .limit(5000);
-      if (options?.targetUserId) {
-        fallbackQuery = fallbackQuery.eq("user_id", options.targetUserId);
+    let { data: nonDeletedEnrollments, error: enrollErr } = await fetchAllRowsPaged<any>(
+      (from, to) => {
+        let q = supabaseAdmin
+          .from("enrollments")
+          .select("id, user_id, course_id, status, is_deleted, created_at")
+          .eq("is_deleted", false)
+          .order("id", { ascending: true })
+          .range(from, to);
+        if (options?.targetUserId) {
+          q = q.eq("user_id", options.targetUserId);
+        }
+        return q;
       }
-      const fallbackRes = await fallbackQuery;
+    );
+
+    if (enrollErr && isMissingColumnError(enrollErr)) {
+      const fallbackRes = await fetchAllRowsPaged<any>((from, to) => {
+        let q = supabaseAdmin
+          .from("enrollments")
+          .select("id, user_id, course_id, status, created_at")
+          .order("id", { ascending: true })
+          .range(from, to);
+        if (options?.targetUserId) {
+          q = q.eq("user_id", options.targetUserId);
+        }
+        return q;
+      });
       nonDeletedEnrollments = (fallbackRes.data || []).map((r: any) => ({
         ...r,
         is_deleted: false,
@@ -1715,31 +1750,34 @@ export async function reconcileRefundedCourseEnrollments(
     }
 
     // 2) Cross-check active enrollments against refunded/cancelled orders
-    let refundedOrdersQuery = supabaseAdmin
-      .from("orders")
-      .select("id, user_id, course_id, status, is_deleted, created_at, updated_at")
-      .in("status", ["CANCELLED", "REFUNDED", "CANCELED", "cancelled", "refunded", "canceled"])
-      .order("created_at", { ascending: false })
-      .limit(2000);
+    const primaryRefundRes = await fetchAllRowsPaged<any>((from, to) => {
+      let q = supabaseAdmin
+        .from("orders")
+        .select("id, user_id, course_id, status, is_deleted, created_at, updated_at")
+        .in("status", ["CANCELLED", "REFUNDED", "CANCELED", "cancelled", "refunded", "canceled"])
+        .order("id", { ascending: true })
+        .range(from, to);
+      if (options?.targetUserId) {
+        q = q.eq("user_id", options.targetUserId);
+      }
+      return q;
+    });
 
-    if (options?.targetUserId) {
-      refundedOrdersQuery = refundedOrdersQuery.eq("user_id", options.targetUserId);
-    }
-
-    const primaryRefundRes = await refundedOrdersQuery;
     let refundedOrders: any[] = primaryRefundRes.data || [];
     let refundErr: any = primaryRefundRes.error;
     if (refundErr && isMissingColumnError(refundErr)) {
-      let fallbackRefQuery = supabaseAdmin
-        .from("orders")
-        .select("id, user_id, course_id, status, created_at")
-        .in("status", ["CANCELLED", "REFUNDED", "CANCELED", "cancelled", "refunded", "canceled"])
-        .order("created_at", { ascending: false })
-        .limit(2000);
-      if (options?.targetUserId) {
-        fallbackRefQuery = fallbackRefQuery.eq("user_id", options.targetUserId);
-      }
-      const fallbackRes = await fallbackRefQuery;
+      const fallbackRes = await fetchAllRowsPaged<any>((from, to) => {
+        let q = supabaseAdmin
+          .from("orders")
+          .select("id, user_id, course_id, status, created_at")
+          .in("status", ["CANCELLED", "REFUNDED", "CANCELED", "cancelled", "refunded", "canceled"])
+          .order("id", { ascending: true })
+          .range(from, to);
+        if (options?.targetUserId) {
+          q = q.eq("user_id", options.targetUserId);
+        }
+        return q;
+      });
       refundedOrders = fallbackRes.data || [];
       refundErr = fallbackRes.error;
     }
@@ -2015,51 +2053,75 @@ export async function reconcileApprovedPaymentsAndEnrollments(
     }
 
     // --- STEP 2: Backfill missing `enrollments` for all `COMPLETED` / `PAID` orders ---
-    let paidOrdersQuery = supabaseAdmin
-      .from("orders")
-      .select("*")
-      .in("status", ["COMPLETED", "PAID", "completed", "paid"])
-      .order("created_at", { ascending: false })
-      .limit(1000);
+    const { data: paidOrders, error: paidOrdersErr } = await fetchAllRowsPaged<any>((from, to) => {
+      let q = supabaseAdmin
+        .from("orders")
+        .select("id, user_id, course_id, status, is_deleted, created_at")
+        .in("status", ["COMPLETED", "PAID", "completed", "paid"])
+        .order("id", { ascending: true })
+        .range(from, to);
+      if (options?.targetUserId) {
+        q = q.eq("user_id", options.targetUserId);
+      }
+      return q;
+    });
 
-    if (options?.targetUserId) {
-      paidOrdersQuery = paidOrdersQuery.eq("user_id", options.targetUserId);
+    let resolvedPaidOrders: any[] = paidOrders || [];
+    let resolvedPaidErr: any = paidOrdersErr;
+    if (resolvedPaidErr && isMissingColumnError(resolvedPaidErr)) {
+      const fb = await fetchAllRowsPaged<any>((from, to) => {
+        let q = supabaseAdmin
+          .from("orders")
+          .select("id, user_id, course_id, status, created_at")
+          .in("status", ["COMPLETED", "PAID", "completed", "paid"])
+          .order("id", { ascending: true })
+          .range(from, to);
+        if (options?.targetUserId) {
+          q = q.eq("user_id", options.targetUserId);
+        }
+        return q;
+      });
+      resolvedPaidOrders = fb.data || [];
+      resolvedPaidErr = fb.error;
     }
 
-    const { data: paidOrders, error: paidOrdersErr } = await paidOrdersQuery;
-    if (!paidOrdersErr && paidOrders && paidOrders.length > 0) {
-      const userIds = Array.from(new Set(paidOrders.map((o: any) => o.user_id).filter(Boolean)));
-      if (userIds.length > 0) {
-        const { data: existingEnrollments } = await supabaseAdmin
+    if (!resolvedPaidErr && resolvedPaidOrders.length > 0) {
+      const { data: existingEnrollments } = await fetchAllRowsPaged<any>((from, to) => {
+        let q = supabaseAdmin
           .from("enrollments")
           .select("id, user_id, course_id, status, is_deleted")
-          .in("user_id", userIds);
-
-        const existingKeySet = new Set<string>();
-        for (const e of existingEnrollments || []) {
-          if (e.user_id && e.course_id) {
-            existingKeySet.add(`${e.user_id}::${e.course_id}`);
-          }
+          .order("id", { ascending: true })
+          .range(from, to);
+        if (options?.targetUserId) {
+          q = q.eq("user_id", options.targetUserId);
         }
+        return q;
+      });
 
-        for (const ord of paidOrders) {
-          if (!ord.user_id || !ord.course_id) continue;
-          if (ord.is_deleted === true) continue;
-          const pairKey = `${ord.user_id}::${ord.course_id}`;
-          if (existingKeySet.has(pairKey)) continue;
+      const existingKeySet = new Set<string>();
+      for (const e of existingEnrollments || []) {
+        if (e.user_id && e.course_id) {
+          existingKeySet.add(`${e.user_id}::${e.course_id}`);
+        }
+      }
 
-          existingKeySet.add(pairKey);
-          const baseDate = ord.created_at ? new Date(ord.created_at) : new Date();
-          const res = await safeGrantCourseEnrollment(supabaseAdmin, {
-            userId: ord.user_id,
-            courseId: ord.course_id,
-            baseDate,
-            skipIfAnyRowExists: true,
-            upgradeRole: true,
-          });
-          if (res.enrolled) {
-            backfilledEnrollmentsCount++;
-          }
+      for (const ord of resolvedPaidOrders) {
+        if (!ord.user_id || !ord.course_id) continue;
+        if (ord.is_deleted === true) continue;
+        const pairKey = `${ord.user_id}::${ord.course_id}`;
+        if (existingKeySet.has(pairKey)) continue;
+
+        existingKeySet.add(pairKey);
+        const baseDate = ord.created_at ? new Date(ord.created_at) : new Date();
+        const res = await safeGrantCourseEnrollment(supabaseAdmin, {
+          userId: ord.user_id,
+          courseId: ord.course_id,
+          baseDate,
+          skipIfAnyRowExists: true,
+          upgradeRole: true,
+        });
+        if (res.enrolled) {
+          backfilledEnrollmentsCount++;
         }
       }
     }
@@ -2375,17 +2437,19 @@ export async function fetchAdminEnrollments(
   await reconcileApprovedPaymentsAndEnrollments(supabaseAdmin);
   await reconcileRefundedCourseEnrollments(supabaseAdmin);
 
-  let enrollQuery = supabaseAdmin
-    .from("enrollments")
-    .select("*")
-    .eq("is_deleted", false)
-    .order("created_at", { ascending: false });
-
-  if (courseIdFilter) {
-    enrollQuery = enrollQuery.eq("course_id", courseIdFilter);
-  }
-
-  const { data: enrollments, error } = await enrollQuery;
+  const { data: enrollments, error } = await fetchAllRowsPaged<any>((from, to) => {
+    let q = supabaseAdmin
+      .from("enrollments")
+      .select("*")
+      .eq("is_deleted", false)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: true })
+      .range(from, to);
+    if (courseIdFilter) {
+      q = q.eq("course_id", courseIdFilter);
+    }
+    return q;
+  });
 
   if (error) {
     throw new Error(error.message);
@@ -2410,20 +2474,24 @@ export async function fetchAdminEnrollments(
   const userIds = Array.from(new Set(activeUniqueEnrollments.map((e: any) => e.user_id).filter(Boolean)));
   const courseIds = Array.from(new Set(activeUniqueEnrollments.map((e: any) => e.course_id).filter(Boolean)));
 
-  const [profilesRes, coursesRes] = await Promise.all([
-    userIds.length > 0
-      ? supabaseAdmin.from("profiles").select("*").in("id", userIds)
-      : Promise.resolve({ data: [] as any[] }),
-    courseIds.length > 0
-      ? supabaseAdmin
-          .from("courses")
-          .select("*")
-          .in("id", courseIds)
-      : Promise.resolve({ data: [] as any[] }),
+  const fetchByIdChunks = async (table: "profiles" | "courses", ids: string[]) => {
+    const rows: any[] = [];
+    const CHUNK = 200;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK);
+      const { data } = await supabaseAdmin.from(table).select("*").in("id", chunk);
+      if (Array.isArray(data)) rows.push(...data);
+    }
+    return rows;
+  };
+
+  const [profilesList, coursesList] = await Promise.all([
+    userIds.length > 0 ? fetchByIdChunks("profiles", userIds) : Promise.resolve([] as any[]),
+    courseIds.length > 0 ? fetchByIdChunks("courses", courseIds) : Promise.resolve([] as any[]),
   ]);
 
-  const profilesMap = new Map((profilesRes.data || []).map((p: any) => [p.id, p]));
-  const coursesMap = new Map((coursesRes.data || []).map((c: any) => [c.id, c]));
+  const profilesMap = new Map(profilesList.map((p: any) => [p.id, p]));
+  const coursesMap = new Map(coursesList.map((c: any) => [c.id, c]));
 
   return activeUniqueEnrollments.map((e: any) => {
     const p = profilesMap.get(e.user_id);
@@ -2465,38 +2533,112 @@ export async function fetchAdminCourseEnrollmentCounts(
   const recon = await reconcileApprovedPaymentsAndEnrollments(supabaseAdmin);
   const directRevoked = await reconcileRefundedCourseEnrollments(supabaseAdmin);
 
-  const [{ data: enrollments, error: enrollErr }, { data: ordersData }] = await Promise.all([
-    supabaseAdmin
-      .from("enrollments")
-      .select("course_id, user_id, status, is_deleted")
-      .eq("is_deleted", false)
-      .limit(10000),
-    supabaseAdmin
-      .from("orders")
-      .select("course_id, user_id, status, is_deleted")
-      .in("status", [
-        "COMPLETED",
-        "PAID",
-        "CANCELLED",
-        "REFUNDED",
-        "CANCELED",
-        "completed",
-        "paid",
-        "cancelled",
-        "refunded",
-        "canceled",
-      ])
-      .limit(10000),
+  const [enrollPrimaryRes, ordersPrimaryRes] = await Promise.all([
+    fetchAllRowsPaged<any>((from, to) =>
+      supabaseAdmin
+        .from("enrollments")
+        .select("id, course_id, user_id, status, is_deleted, created_at")
+        .eq("is_deleted", false)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllRowsPaged<any>((from, to) =>
+      supabaseAdmin
+        .from("orders")
+        .select("id, course_id, user_id, status, is_deleted, created_at, updated_at")
+        .in("status", [
+          "COMPLETED",
+          "PAID",
+          "CANCELLED",
+          "REFUNDED",
+          "CANCELED",
+          "completed",
+          "paid",
+          "cancelled",
+          "refunded",
+          "canceled",
+        ])
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
   ]);
+
+  let enrollments: any[] = enrollPrimaryRes.data || [];
+  let enrollErr: any = enrollPrimaryRes.error;
+  if (enrollErr && isMissingColumnError(enrollErr)) {
+    const fbEnroll = await fetchAllRowsPaged<any>((from, to) =>
+      supabaseAdmin
+        .from("enrollments")
+        .select("id, course_id, user_id, status, created_at")
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
+    enrollments = fbEnroll.data || [];
+    enrollErr = fbEnroll.error;
+  }
 
   if (enrollErr) {
     throw new Error(enrollErr.message);
+  }
+
+  let ordersData: any[] = ordersPrimaryRes.data || [];
+  if (ordersPrimaryRes.error && isMissingColumnError(ordersPrimaryRes.error)) {
+    const fbOrders = await fetchAllRowsPaged<any>((from, to) =>
+      supabaseAdmin
+        .from("orders")
+        .select("id, course_id, user_id, status, created_at")
+        .in("status", [
+          "COMPLETED",
+          "PAID",
+          "CANCELLED",
+          "REFUNDED",
+          "CANCELED",
+          "completed",
+          "paid",
+          "cancelled",
+          "refunded",
+          "canceled",
+        ])
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
+    ordersData = fbOrders.data || [];
+  }
+
+  const activePaidPairs = new Set<string>();
+  const latestRefundByPair = new Map<string, number | null>();
+  for (const ord of ordersData || []) {
+    if (ord.is_deleted === true || !ord.course_id || !ord.user_id) continue;
+    const s = String(ord.status || "").trim().toUpperCase();
+    const pairKey = `${ord.user_id}::${ord.course_id}`;
+    if (s === "COMPLETED" || s === "PAID") {
+      activePaidPairs.add(pairKey);
+    } else if (s === "CANCELLED" || s === "REFUNDED" || s === "CANCELED") {
+      const updatedMs = ord.updated_at ? new Date(ord.updated_at).getTime() : null;
+      const safeUpdated = updatedMs !== null && Number.isFinite(updatedMs) ? updatedMs : null;
+      const prev = latestRefundByPair.get(pairKey);
+      if (prev === undefined || (safeUpdated ?? 0) > (prev ?? 0)) {
+        latestRefundByPair.set(pairKey, safeUpdated);
+      }
+    }
   }
 
   const activeUsersByCourse = new Map<string, Set<string>>();
   for (const enr of enrollments || []) {
     if (!enr.course_id || !enr.user_id) continue;
     if (isRevokedEnrollmentStatus(enr.status)) continue;
+
+    const pairKey = `${enr.user_id}::${enr.course_id}`;
+    if (latestRefundByPair.has(pairKey) && !activePaidPairs.has(pairKey)) {
+      const refundUpdatedMs = latestRefundByPair.get(pairKey) ?? null;
+      const enrCreatedMs = enr.created_at ? new Date(enr.created_at).getTime() : 0;
+      const isPostRefundGrant =
+        refundUpdatedMs !== null &&
+        Number.isFinite(enrCreatedMs) &&
+        enrCreatedMs > refundUpdatedMs + 60_000;
+      if (!isPostRefundGrant) continue;
+    }
+
     if (!activeUsersByCourse.has(enr.course_id)) {
       activeUsersByCourse.set(enr.course_id, new Set<string>());
     }
@@ -2504,18 +2646,14 @@ export async function fetchAdminCourseEnrollmentCounts(
   }
 
   const refundedUsersByCourse = new Map<string, Set<string>>();
-  for (const ord of ordersData || []) {
-    if (ord.is_deleted === true) continue;
-    if (!ord.course_id || !ord.user_id) continue;
-    const s = String(ord.status || "").trim().toUpperCase();
-    if (s === "CANCELLED" || s === "REFUNDED" || s === "CANCELED") {
-      // Only count as excluded refunded user if they are not currently actively enrolled
-      if (!activeUsersByCourse.get(ord.course_id)?.has(ord.user_id)) {
-        if (!refundedUsersByCourse.has(ord.course_id)) {
-          refundedUsersByCourse.set(ord.course_id, new Set<string>());
-        }
-        refundedUsersByCourse.get(ord.course_id)!.add(ord.user_id);
+  for (const pairKey of latestRefundByPair.keys()) {
+    const [uId, cId] = pairKey.split("::");
+    if (!uId || !cId) continue;
+    if (!activeUsersByCourse.get(cId)?.has(uId)) {
+      if (!refundedUsersByCourse.has(cId)) {
+        refundedUsersByCourse.set(cId, new Set<string>());
       }
+      refundedUsersByCourse.get(cId)!.add(uId);
     }
   }
 
@@ -2569,38 +2707,61 @@ export async function fetchPublicCourseEnrollmentCounts(
     await reconcileRefundedCourseEnrollments(supabaseAdmin);
   }
 
-  let enrollQuery = supabaseAdmin
-    .from("enrollments")
-    .select("course_id, user_id, status, is_deleted, created_at")
-    .eq("is_deleted", false)
-    .limit(10000);
-
-  let ordersQuery = supabaseAdmin
-    .from("orders")
-    .select("course_id, user_id, status, is_deleted, created_at, updated_at")
-    .in("status", [
-      "COMPLETED",
-      "PAID",
-      "CANCELLED",
-      "REFUNDED",
-      "CANCELED",
-      "completed",
-      "paid",
-      "cancelled",
-      "refunded",
-      "canceled",
-    ])
-    .limit(10000);
-
-  if (validCourseIds.length > 0) {
-    enrollQuery = enrollQuery.in("course_id", validCourseIds);
-    ordersQuery = ordersQuery.in("course_id", validCourseIds);
-  }
-
-  const [{ data: enrollments, error: enrollErr }, ordersRes] = await Promise.all([
-    enrollQuery,
-    ordersQuery,
+  const [enrollPrimaryRes, ordersRes] = await Promise.all([
+    fetchAllRowsPaged<any>((from, to) => {
+      let q = supabaseAdmin
+        .from("enrollments")
+        .select("id, course_id, user_id, status, is_deleted, created_at")
+        .eq("is_deleted", false)
+        .order("id", { ascending: true })
+        .range(from, to);
+      if (validCourseIds.length > 0) {
+        q = q.in("course_id", validCourseIds);
+      }
+      return q;
+    }),
+    fetchAllRowsPaged<any>((from, to) => {
+      let q = supabaseAdmin
+        .from("orders")
+        .select("id, course_id, user_id, status, is_deleted, created_at, updated_at")
+        .in("status", [
+          "COMPLETED",
+          "PAID",
+          "CANCELLED",
+          "REFUNDED",
+          "CANCELED",
+          "completed",
+          "paid",
+          "cancelled",
+          "refunded",
+          "canceled",
+        ])
+        .order("id", { ascending: true })
+        .range(from, to);
+      if (validCourseIds.length > 0) {
+        q = q.in("course_id", validCourseIds);
+      }
+      return q;
+    }),
   ]);
+
+  let enrollments: any[] = enrollPrimaryRes.data || [];
+  let enrollErr: any = enrollPrimaryRes.error;
+  if (enrollErr && isMissingColumnError(enrollErr)) {
+    const fbEnroll = await fetchAllRowsPaged<any>((from, to) => {
+      let q = supabaseAdmin
+        .from("enrollments")
+        .select("id, course_id, user_id, status, created_at")
+        .order("id", { ascending: true })
+        .range(from, to);
+      if (validCourseIds.length > 0) {
+        q = q.in("course_id", validCourseIds);
+      }
+      return q;
+    });
+    enrollments = fbEnroll.data || [];
+    enrollErr = fbEnroll.error;
+  }
 
   if (enrollErr) {
     throw new Error(enrollErr.message);
@@ -2608,26 +2769,29 @@ export async function fetchPublicCourseEnrollmentCounts(
 
   let ordersData: any[] = ordersRes.data || [];
   if (ordersRes.error && isMissingColumnError(ordersRes.error)) {
-    let fallbackOrdQuery = supabaseAdmin
-      .from("orders")
-      .select("course_id, user_id, status, created_at")
-      .in("status", [
-        "COMPLETED",
-        "PAID",
-        "CANCELLED",
-        "REFUNDED",
-        "CANCELED",
-        "completed",
-        "paid",
-        "cancelled",
-        "refunded",
-        "canceled",
-      ])
-      .limit(10000);
-    if (validCourseIds.length > 0) {
-      fallbackOrdQuery = fallbackOrdQuery.in("course_id", validCourseIds);
-    }
-    const fallbackRes = await fallbackOrdQuery;
+    const fallbackRes = await fetchAllRowsPaged<any>((from, to) => {
+      let q = supabaseAdmin
+        .from("orders")
+        .select("id, course_id, user_id, status, created_at")
+        .in("status", [
+          "COMPLETED",
+          "PAID",
+          "CANCELLED",
+          "REFUNDED",
+          "CANCELED",
+          "completed",
+          "paid",
+          "cancelled",
+          "refunded",
+          "canceled",
+        ])
+        .order("id", { ascending: true })
+        .range(from, to);
+      if (validCourseIds.length > 0) {
+        q = q.in("course_id", validCourseIds);
+      }
+      return q;
+    });
     ordersData = fallbackRes.data || [];
   }
 
