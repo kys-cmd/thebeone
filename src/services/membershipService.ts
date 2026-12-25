@@ -8,6 +8,24 @@ import {
   normalizeMembershipSettings,
 } from "@/lib/membershipConfig";
 
+export interface AdminMembership2026Info {
+  tier: "beone_member";
+  label: string;
+  endsAt: string;
+  isExpired: boolean;
+}
+
+export interface AdminMembership2027Info {
+  tier: "beone_basic" | "beone_premium";
+  label: string;
+  startsAt: string;
+  endsAt: string;
+  periodLabel: string;
+  isPendingStart: boolean;
+  isExpired: boolean;
+  source: "payment" | "manual";
+}
+
 export interface AdminMembershipMemberRecord {
   id: string;
   recordType: "payment" | "manual" | "legacy";
@@ -28,8 +46,11 @@ export interface AdminMembershipMemberRecord {
   amount: number;
   orderStatus: string;
   lifecycleStatus: "active" | "expired" | "refunded";
+  isPendingStart?: boolean;
   paidAt: string;
   canRefund: boolean;
+  membership2026?: AdminMembership2026Info | null;
+  membership2027?: AdminMembership2027Info | null;
 }
 
 export interface AdminMembershipMembersSummary {
@@ -38,6 +59,7 @@ export interface AdminMembershipMembersSummary {
   activeBasicCount: number;
   activePremiumCount: number;
   legacyCount: number;
+  dualMembershipCount?: number;
   refundedCount: number;
   netMembershipRevenue: number;
 }

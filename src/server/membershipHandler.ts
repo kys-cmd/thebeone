@@ -1327,23 +1327,58 @@ async function insertPendingMembershipOrder(
 }
 
 /**
+ * PostgREST 1,000건 기본 상한을 우회해 전체 레코드를 안전하게 페이징 조회한다.
+ */
+async function fetchAllMembershipRowsPaged<T = any>(
+  buildQuery: (from: number, to: number) => any,
+  pageSize = 1000,
+  maxPages = 20
+): Promise<{ data: T[]; error: any }> {
+  const all: T[] = [];
+  for (let page = 0; page < maxPages; page++) {
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const { data, error } = await buildQuery(from, to);
+    if (error) {
+      return { data: all, error };
+    }
+    const rows = Array.isArray(data) ? data : [];
+    all.push(...rows);
+    if (rows.length < pageSize) {
+      break;
+    }
+  }
+  return { data: all, error: null };
+}
+
+/**
  * 관리자 > 멤버십 회원 메뉴용 결제/보유 회원 리스트 집계
+ * - 2026년 12월 31일까지 적용되는 기존 비원 전용 등급(`beone_member`)과
+ *   2027년 신규 멤버십(`beone_basic` / `beone_premium`)을 모두 함께 표기할 수 있도록 통합 반환한다.
  */
 async function buildAdminMembershipMembersList(supabaseAdmin: SupabaseClient) {
   const nowMs = Date.now();
+  const legacyExpired = nowMs > LEGACY_BEONE_EXPIRES_AT_MS;
 
-  const [ordersRes, profilesRes] = await Promise.all([
+  const [ordersRes, profilesRes, coursesRes] = await Promise.all([
+    fetchAllMembershipRowsPaged((from, to) =>
+      supabaseAdmin
+        .from("orders")
+        .select("*")
+        .in("status", ["COMPLETED", "completed", "PAID", "paid", "CANCELLED", "cancelled", "REFUNDED", "refunded"])
+        .order("created_at", { ascending: false })
+        .range(from, to)
+    ),
+    fetchAllMembershipRowsPaged((from, to) =>
+      supabaseAdmin
+        .from("profiles")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .range(from, to)
+    ),
     supabaseAdmin
-      .from("orders")
-      .select("*")
-      .in("status", ["COMPLETED", "completed", "PAID", "paid", "CANCELLED", "cancelled", "REFUNDED", "refunded"])
-      .order("created_at", { ascending: false })
-      .limit(500),
-    supabaseAdmin
-      .from("profiles")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(1000),
+      .from("courses")
+      .select("id, category, min_member_grade"),
   ]);
 
   if (ordersRes.error) {
@@ -1359,8 +1394,144 @@ async function buildAdminMembershipMembersList(supabaseAdmin: SupabaseClient) {
   const allProfiles = (profilesRes.data || []).filter((p: any) => !p.is_deleted);
   const profilesMap = new Map<string, any>(allProfiles.map((p: any) => [p.id, p]));
 
+  // 기존 2026 비원 전용(`beone_member`) 강의 수강 이력 보유자 집계
+  // (사전 덮어쓰기 버그로 프로필 role이 이미 beone_basic/beone_premium으로 변경된 기존 회원 식별용)
+  const legacyCourseIds = (coursesRes.data || [])
+    .filter((c: any) => isBeOneMembershipCourse(c) && getCourseRequiredMemberGrade(c) === "beone_member")
+    .map((c: any) => String(c.id));
+
+  const usersWithLegacyEnrollment = new Set<string>();
+  if (legacyCourseIds.length > 0) {
+    const enrollRes = await fetchAllMembershipRowsPaged((from, to) =>
+      supabaseAdmin
+        .from("enrollments")
+        .select("user_id, course_id, is_deleted")
+        .in("course_id", legacyCourseIds)
+        .range(from, to)
+    );
+    for (const row of enrollRes.data || []) {
+      if (!row.is_deleted && row.user_id) {
+        usersWithLegacyEnrollment.add(String(row.user_id));
+      }
+    }
+  }
+
+  type Membership2026Info = {
+    tier: "beone_member";
+    label: string;
+    endsAt: string;
+    isExpired: boolean;
+  };
+
+  type Membership2027Info = {
+    tier: "beone_basic" | "beone_premium";
+    label: string;
+    startsAt: string;
+    endsAt: string;
+    periodLabel: string;
+    isPendingStart: boolean;
+    isExpired: boolean;
+    source: "payment" | "manual";
+  };
+
+  // 1) 사용자별 2026년 등급(~2026.12.31) 보유 맵 생성
+  const user2026Map = new Map<string, Membership2026Info>();
+  for (const prof of allProfiles) {
+    const role = normalizeUserRole(prof.role);
+    const hasLegacyRole = role === "beone_member";
+    const hadPreFixLegacyRole =
+      !legacyExpired &&
+      (role === "beone_basic" || role === "beone_premium") &&
+      usersWithLegacyEnrollment.has(String(prof.id));
+
+    if (!hasLegacyRole && !hadPreFixLegacyRole) continue;
+
+    let endsAtYmd = "2026-12-31";
+    if (hasLegacyRole && prof.membership_expires_at) {
+      const expMs = Date.parse(String(prof.membership_expires_at));
+      if (Number.isFinite(expMs) && expMs < LEGACY_BEONE_EXPIRES_AT_MS) {
+        endsAtYmd = new Date(expMs + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      }
+    }
+    const isExp = hasLegacyRole
+      ? isMembershipExpired("beone_member", prof.membership_expires_at, nowMs)
+      : legacyExpired;
+
+    user2026Map.set(String(prof.id), {
+      tier: "beone_member",
+      label: getMemberGradeLabel("beone_member"),
+      endsAt: endsAtYmd,
+      isExpired: isExp,
+    });
+  }
+
+  // 2) 사용자별 2027년 신규 멤버십 보유 맵 생성 (비환불 결제 우선, 프리미엄 > 베이직)
+  const user2027Map = new Map<string, Membership2027Info>();
+  const usersWithActivePaidRecord = new Set<string>();
+
+  for (const ord of allOrders) {
+    const meta = extractMembershipMetaFromOrder(ord, metaMap.get(ord.id));
+    if (!meta) continue;
+    const statusUpper = String(ord.status || "").toUpperCase();
+    const isRefunded = statusUpper === "CANCELLED" || statusUpper === "REFUNDED";
+    if (isRefunded || !ord.user_id) continue;
+
+    const uid = String(ord.user_id);
+    usersWithActivePaidRecord.add(uid);
+
+    const startMs = Date.parse(meta.startsAtIso);
+    const endMs = Date.parse(meta.endsAtIso);
+    const isPendingStart = Number.isFinite(startMs) && startMs > nowMs;
+    const isExpired = Number.isFinite(endMs) && endMs < nowMs;
+
+    const candidate: Membership2027Info = {
+      tier: meta.tier,
+      label: getMemberGradeLabel(meta.tier),
+      startsAt: meta.startsAt,
+      endsAt: meta.endsAt,
+      periodLabel: meta.periodLabel,
+      isPendingStart,
+      isExpired,
+      source: "payment",
+    };
+
+    const existing = user2027Map.get(uid);
+    if (!existing) {
+      user2027Map.set(uid, candidate);
+    } else if (
+      (candidate.tier === "beone_premium" && existing.tier !== "beone_premium") ||
+      (candidate.tier === existing.tier && candidate.endsAt > existing.endsAt)
+    ) {
+      user2027Map.set(uid, candidate);
+    }
+  }
+
+  for (const prof of allProfiles) {
+    const uid = String(prof.id);
+    if (user2027Map.has(uid)) continue;
+    const role = normalizeUserRole(prof.role);
+    if (role !== "beone_basic" && role !== "beone_premium") continue;
+
+    const endsAtYmd = prof.membership_expires_at
+      ? new Date(Date.parse(prof.membership_expires_at) + 9 * 60 * 60 * 1000).toISOString().slice(0, 10)
+      : "2027-01-31";
+    const isExpired = isMembershipExpired(role, prof.membership_expires_at, nowMs);
+    const isPendingStart = !isExpired && nowMs <= LEGACY_BEONE_EXPIRES_AT_MS;
+
+    user2027Map.set(uid, {
+      tier: role,
+      label: getMemberGradeLabel(role),
+      startsAt: "2027-01-01",
+      endsAt: endsAtYmd,
+      periodLabel: "관리자 수동 부여",
+      isPendingStart,
+      isExpired,
+      source: "manual",
+    });
+  }
+
+  // 3) 테이블 레코드 조립 (결제 건별 행 + 비결제 기존/수동 보유자 행)
   const membershipRecords: any[] = [];
-  const usersWithPaidRecord = new Set<string>();
 
   for (const ord of allOrders) {
     const meta = extractMembershipMetaFromOrder(ord, metaMap.get(ord.id));
@@ -1368,7 +1539,9 @@ async function buildAdminMembershipMembersList(supabaseAdmin: SupabaseClient) {
 
     const statusUpper = String(ord.status || "").toUpperCase();
     const isRefunded = statusUpper === "CANCELLED" || statusUpper === "REFUNDED";
+    const startMs = Date.parse(meta.startsAtIso);
     const endMs = Date.parse(meta.endsAtIso);
+    const isPendingStart = !isRefunded && Number.isFinite(startMs) && startMs > nowMs;
     const isExpired = !isRefunded && Number.isFinite(endMs) && endMs < nowMs;
     const lifecycleStatus: "active" | "expired" | "refunded" = isRefunded
       ? "refunded"
@@ -1376,10 +1549,19 @@ async function buildAdminMembershipMembersList(supabaseAdmin: SupabaseClient) {
         ? "expired"
         : "active";
 
+    const uid = String(ord.user_id || "");
     const prof = profilesMap.get(ord.user_id) || null;
-    if (ord.user_id && !isRefunded) {
-      usersWithPaidRecord.add(ord.user_id);
-    }
+    const membership2026 = user2026Map.get(uid) || null;
+    const membership2027: Membership2027Info = {
+      tier: meta.tier,
+      label: getMemberGradeLabel(meta.tier),
+      startsAt: meta.startsAt,
+      endsAt: meta.endsAt,
+      periodLabel: meta.periodLabel,
+      isPendingStart,
+      isExpired,
+      source: "payment",
+    };
 
     membershipRecords.push({
       id: ord.id,
@@ -1401,31 +1583,33 @@ async function buildAdminMembershipMembersList(supabaseAdmin: SupabaseClient) {
       amount: Number(ord.amount || 0),
       orderStatus: statusUpper,
       lifecycleStatus,
+      isPendingStart,
       paidAt: ord.created_at,
       canRefund: !isRefunded && (statusUpper === "COMPLETED" || statusUpper === "PAID"),
+      membership2026,
+      membership2027,
     });
   }
 
-  // 결제 기록 외 수동 부여 또는 기존 비원 전용 회원(`beone_member`) 보유자도 함께 노출 (필터링 가능)
+  // 비결제(기존 2026 비원 전용 회원 또는 관리자 수동 부여 회원) 행 추가
+  // 단, 이미 2027 비환불 결제 행이 있는 회원은 해당 결제 행에 2026+2027 두 등급이 함께 표기되므로 중복 행을 만들지 않는다.
   for (const prof of allProfiles) {
-    const role = normalizeUserRole(prof.role);
-    const isMemberGrade =
-      role === "beone_basic" || role === "beone_premium" || role === "beone_member";
-    if (!isMemberGrade) continue;
-    if (role !== "beone_member" && usersWithPaidRecord.has(prof.id)) continue;
+    const uid = String(prof.id);
+    if (usersWithActivePaidRecord.has(uid)) continue;
 
-    const expired = isMembershipExpired(role, prof.membership_expires_at, nowMs);
-    const endsAtYmd = prof.membership_expires_at
-      ? new Date(Date.parse(prof.membership_expires_at) + 9 * 60 * 60 * 1000)
-          .toISOString()
-          .slice(0, 10)
-      : role === "beone_member"
-        ? "2026-12-31"
-        : "";
+    const m2026 = user2026Map.get(uid) || null;
+    const m2027 = user2027Map.get(uid) || null;
+    if (!m2026 && !m2027) continue;
+
+    const role = normalizeUserRole(prof.role);
+    const primaryTier = m2027 ? m2027.tier : "beone_member";
+    const recordType = m2027 ? ("manual" as const) : ("legacy" as const);
+    const isExpired = m2027 ? m2027.isExpired && (!m2026 || m2026.isExpired) : Boolean(m2026?.isExpired);
+    const isPendingStart = Boolean(m2027?.isPendingStart) && !m2026;
 
     membershipRecords.push({
       id: `manual_${prof.id}`,
-      recordType: role === "beone_member" ? ("legacy" as const) : ("manual" as const),
+      recordType,
       orderId: null,
       merchantUid: "-",
       userId: prof.id,
@@ -1435,29 +1619,41 @@ async function buildAdminMembershipMembersList(supabaseAdmin: SupabaseClient) {
       userEmail: prof.email || "-",
       userPhone: prof.mobile_phone || prof.phone || "-",
       currentProfileRole: role,
-      tier: role,
-      tierLabel: getMemberGradeLabel(role),
-      periodLabel: role === "beone_member" ? "기존 비원 전용 (~2026.12.31)" : "관리자 수동 부여",
-      startsAt: "",
-      endsAt: endsAtYmd,
+      tier: primaryTier,
+      tierLabel: getMemberGradeLabel(primaryTier),
+      periodLabel: m2027 ? m2027.periodLabel : "기존 비원 전용 (~2026.12.31)",
+      startsAt: m2027 ? m2027.startsAt : "",
+      endsAt: m2027 ? m2027.endsAt : m2026?.endsAt || "2026-12-31",
       amount: 0,
       orderStatus: "MANUAL",
-      lifecycleStatus: expired ? ("expired" as const) : ("active" as const),
+      lifecycleStatus: isExpired ? ("expired" as const) : ("active" as const),
+      isPendingStart,
       paidAt: prof.updated_at || prof.created_at,
       canRefund: false,
+      membership2026: m2026,
+      membership2027: m2027,
     });
+  }
+
+  let activeBasicCount = 0;
+  let activePremiumCount = 0;
+  let dualMembershipCount = 0;
+
+  for (const [uid, m2027] of user2027Map.entries()) {
+    if (!m2027.isExpired) {
+      if (m2027.tier === "beone_basic") activeBasicCount += 1;
+      if (m2027.tier === "beone_premium") activePremiumCount += 1;
+      if (user2026Map.has(uid)) dualMembershipCount += 1;
+    }
   }
 
   const summary = {
     totalRecords: membershipRecords.length,
     paidOrdersCount: membershipRecords.filter((r) => r.recordType === "payment").length,
-    activeBasicCount: membershipRecords.filter(
-      (r) => r.tier === "beone_basic" && r.lifecycleStatus === "active"
-    ).length,
-    activePremiumCount: membershipRecords.filter(
-      (r) => r.tier === "beone_premium" && r.lifecycleStatus === "active"
-    ).length,
-    legacyCount: membershipRecords.filter((r) => r.tier === "beone_member").length,
+    activeBasicCount,
+    activePremiumCount,
+    legacyCount: user2026Map.size,
+    dualMembershipCount,
     refundedCount: membershipRecords.filter((r) => r.lifecycleStatus === "refunded").length,
     netMembershipRevenue: membershipRecords
       .filter((r) => r.recordType === "payment" && r.lifecycleStatus !== "refunded")
