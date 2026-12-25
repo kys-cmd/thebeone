@@ -1,6 +1,15 @@
 import type { UserRole } from '@/lib/memberGrades';
 export type { UserRole };
 
+export interface ScheduledMembershipInfo {
+  tier: 'beone_basic' | 'beone_premium';
+  startsAt: string;
+  endsAt: string;
+  startsAtIso: string;
+  endsAtIso: string;
+  periodLabel: string;
+}
+
 export interface Profile {
   id: string;
   name: string;
@@ -9,6 +18,7 @@ export interface Profile {
   avatar_url: string | null;
   role: UserRole;
   membership_expires_at?: string | null;
+  scheduled_membership?: ScheduledMembershipInfo | null;
   gender: string | null;
   birthdate: string | null;
   mobile_phone: string | null;

@@ -22,6 +22,14 @@ export const LEGACY_BEONE_EXPIRES_AT_ISO = '2026-12-31T23:59:59+09:00';
 export const LEGACY_BEONE_EXPIRES_AT_DATE_INPUT = '2026-12-31';
 export const LEGACY_BEONE_EXPIRES_AT_MS = Date.parse(LEGACY_BEONE_EXPIRES_AT_ISO);
 
+/**
+ * 2027 신규 멤버십(베이직/프리미엄 비원 회원) 이용 시작 시각
+ * 2027년 1월 1일 00:00:00 (한국 표준시 KST, UTC+09:00)
+ */
+export const NEW_MEMBERSHIP_STARTS_AT_ISO = '2027-01-01T00:00:00+09:00';
+export const NEW_MEMBERSHIP_STARTS_AT_DATE_INPUT = '2027-01-01';
+export const NEW_MEMBERSHIP_STARTS_AT_MS = Date.parse(NEW_MEMBERSHIP_STARTS_AT_ISO);
+
 export const ASSIGNABLE_ROLES: readonly CanonicalUserRole[] = [
   'user',
   'regular_member',
@@ -230,6 +238,18 @@ export function isMembershipExpired(
 }
 
 /**
+ * 2027 신규 멤버십(베이직/프리미엄)이 아직 시작일(2027-01-01 00:00:00 KST) 전인지 판정한다.
+ */
+export function isNewMembershipPendingStart(
+  role?: string | null,
+  nowMs: number = Date.now()
+): boolean {
+  const normalized = normalizeUserRole(role);
+  if (normalized !== 'beone_basic' && normalized !== 'beone_premium') return false;
+  return nowMs < NEW_MEMBERSHIP_STARTS_AT_MS;
+}
+
+/**
  * 만료 여부를 반영한 현재 유효 등급을 반환한다.
  * DB 전환 전이라도 만료된 멤버십 권한이 유출되지 않도록 즉시 일반회원('user') 권한으로 제한한다.
  * (실제 DB 전환 시에는 서버가 유료강의 구매 이력을 확인해 'paid_member' 또는 'user'로 저장)
@@ -310,10 +330,19 @@ export function canAccessMemberGrade(
         effectiveRole === 'beone_premium'
       );
     case 'beone_member':
-      return effectiveRole === 'beone_member';
+      if (nowMs > LEGACY_BEONE_EXPIRES_AT_MS) return false;
+      // 2026년 12월 31일까지는 기존 비원 전용 회원 및 사전 전환된 베이직/프리미엄 회원의
+      // 기존 비원 전용 강의 접근 권한을 그대로 유지한다.
+      return (
+        effectiveRole === 'beone_member' ||
+        effectiveRole === 'beone_basic' ||
+        effectiveRole === 'beone_premium'
+      );
     case 'beone_basic':
+      if (nowMs < NEW_MEMBERSHIP_STARTS_AT_MS) return false;
       return effectiveRole === 'beone_basic' || effectiveRole === 'beone_premium';
     case 'beone_premium':
+      if (nowMs < NEW_MEMBERSHIP_STARTS_AT_MS) return false;
       return effectiveRole === 'beone_premium';
     case 'admin':
     case 'super_admin':
@@ -433,12 +462,14 @@ export function getRequiredGradeAccessMessage(
   compact = false
 ): string {
   const required = requiredGrade ? normalizeUserRole(requiredGrade) : 'beone_member';
+  const beforeNewMembershipStart = Date.now() < NEW_MEMBERSHIP_STARTS_AT_MS;
+
   if (compact) {
     switch (required) {
       case 'beone_basic':
-        return '베이직 비원 이상 전용';
+        return beforeNewMembershipStart ? '베이직 비원 이상 (1/1 시작)' : '베이직 비원 이상 전용';
       case 'beone_premium':
-        return '프리미엄 비원 전용';
+        return beforeNewMembershipStart ? '프리미엄 비원 전용 (1/1 시작)' : '프리미엄 비원 전용';
       case 'beone_member':
         return '비원 전용 (~2026.12.31)';
       case 'paid_member':
@@ -452,9 +483,13 @@ export function getRequiredGradeAccessMessage(
 
   switch (required) {
     case 'beone_basic':
-      return '베이직 비원 또는 프리미엄 비원 멤버십 회원이 이용하실 수 있는 강의입니다.';
+      return beforeNewMembershipStart
+        ? '베이직 비원 또는 프리미엄 비원 멤버십 전용 강의입니다. (2027년 1월 1일부터 이용 가능)'
+        : '베이직 비원 또는 프리미엄 비원 멤버십 회원이 이용하실 수 있는 강의입니다.';
     case 'beone_premium':
-      return '프리미엄 비원 멤버십 전용 강의입니다.';
+      return beforeNewMembershipStart
+        ? '프리미엄 비원 멤버십 전용 강의입니다. (2027년 1월 1일부터 이용 가능)'
+        : '프리미엄 비원 멤버십 전용 강의입니다.';
     case 'beone_member':
       return '비원 전용 회원(~2026.12.31 유효)만 이용하실 수 있는 전용 강의입니다.';
     case 'paid_member':

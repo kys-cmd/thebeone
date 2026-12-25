@@ -21,6 +21,7 @@ import {
   getRequiredGradeAccessMessage,
   hasAnyActiveBeOneMembership,
   isAnyMembershipRole,
+  isNewMembershipPendingStart,
 } from '@/lib/memberGrades';
 
 export default function BeOneExclusive() {
@@ -85,11 +86,28 @@ export default function BeOneExclusive() {
   };
 
   const isAuthorized = hasAnyActiveBeOneMembership(user?.role, user?.membership_expires_at);
-  const currentMembershipLabel = user ? getMemberGradeLabel(user.role) : '';
-  const currentMembershipExpiry =
-    user && isAnyMembershipRole(user.role)
-      ? formatKstDate(getEffectiveMembershipExpiresAt(user.role, user.membership_expires_at))
+  const pendingNewStart = isNewMembershipPendingStart(user?.role);
+  const scheduledMembership = user?.scheduled_membership || null;
+  const currentMembershipLabel = user
+    ? pendingNewStart
+      ? getMemberGradeLabel('beone_member')
+      : getMemberGradeLabel(user.role)
+    : '';
+  const currentMembershipExpiry = user
+    ? pendingNewStart
+      ? '2026.12.31'
+      : isAnyMembershipRole(user.role)
+        ? formatKstDate(getEffectiveMembershipExpiresAt(user.role, user.membership_expires_at))
+        : null
+    : null;
+  const upcomingGradeLabel = pendingNewStart
+    ? getMemberGradeLabel(user?.role)
+    : scheduledMembership
+      ? getMemberGradeLabel(scheduledMembership.tier)
       : null;
+  const upcomingStartDate = scheduledMembership?.startsAt
+    ? String(scheduledMembership.startsAt).replace(/-/g, '.')
+    : '2027.01.01';
 
   if (authLoading || (loading && courses.length === 0)) {
     return (
@@ -150,6 +168,14 @@ export default function BeOneExclusive() {
                   <>
                     <span className="mx-1.5 text-gray-300" aria-hidden="true">·</span>
                     <span className="tabular-nums">{currentMembershipExpiry}까지 유효</span>
+                  </>
+                )}
+                {upcomingGradeLabel && (
+                  <>
+                    <span className="mx-2 text-gray-300" aria-hidden="true">|</span>
+                    <span className="text-purple-700">
+                      2027년 예약 등급: {upcomingGradeLabel} ({upcomingStartDate} 시작)
+                    </span>
                   </>
                 )}
               </p>

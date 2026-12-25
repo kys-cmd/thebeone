@@ -17,6 +17,7 @@ import {
   handleMembershipAction,
   loadMembershipOrderMetaMap,
   recalculateUserRoleAfterMembershipRefund,
+  syncUserMembershipExpiry,
 } from "./src/server/membershipHandler";
 import {
   canAccessCourseByMemberGrade,
@@ -1893,11 +1894,25 @@ async function startServer() {
             .eq("id", targetUserId)
             .maybeSingle();
 
-          const allowedByMembership = canAccessCourseByMemberGrade(
+          let allowedByMembership = canAccessCourseByMemberGrade(
             memberProfile?.role,
             course,
             memberProfile?.membership_expires_at
           );
+
+          if (!allowedByMembership) {
+            try {
+              const synced = await syncUserMembershipExpiry(supabaseAdmin, targetUserId);
+              allowedByMembership = canAccessCourseByMemberGrade(
+                synced.profile?.role,
+                course,
+                synced.profile?.membership_expires_at
+              );
+            } catch (syncErr) {
+              console.warn("[verify-lesson-access] syncUserMembershipExpiry warning:", syncErr);
+            }
+          }
+
           if (allowedByMembership) {
             return res.json({ allowed: true, reason: "active-membership-grade" });
           }

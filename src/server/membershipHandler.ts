@@ -5,7 +5,9 @@ import {
   LEGACY_BEONE_EXPIRES_AT_ISO,
   LEGACY_BEONE_EXPIRES_AT_MS,
   dateInputToKstEndOfDayIso,
+  getCourseRequiredMemberGrade,
   getMemberGradeLabel,
+  isBeOneMembershipCourse,
   isMembershipExpired,
   isValidAssignableRole,
   normalizeUserRole,
@@ -550,15 +552,141 @@ export function resolveNormalizedExpiryForRole(
   return { iso: null };
 }
 
+export interface ScheduledMembershipSummary {
+  tier: NewMembershipTier;
+  startsAt: string;
+  endsAt: string;
+  startsAtIso: string;
+  endsAtIso: string;
+  periodLabel: string;
+}
+
+/**
+ * 특정 회원의 결제 완료(`COMPLETED`/`PAID`) 멤버십 주문 중
+ * - 현재 이용 기간 중인 최고 등급(`activeNow`)
+ * - 아직 시작 전인 예정 최고 등급(`upcoming`)
+ * 을 각각 계산한다.
+ */
+async function loadUserPaidMembershipWindows(
+  supabaseAdmin: SupabaseClient,
+  userId: string,
+  nowMs: number = Date.now(),
+  excludeOrderId?: string
+): Promise<{
+  activeNow: ScheduledMembershipSummary | null;
+  upcoming: ScheduledMembershipSummary | null;
+}> {
+  const { data: orders } = await supabaseAdmin
+    .from("orders")
+    .select("*")
+    .eq("user_id", userId)
+    .in("status", ["COMPLETED", "completed", "PAID", "paid"])
+    .order("created_at", { ascending: false })
+    .limit(50);
+
+  const candidates = (orders || []).filter(
+    (o: any) => !o.is_deleted && (!excludeOrderId || o.id !== excludeOrderId)
+  );
+  if (candidates.length === 0) {
+    return { activeNow: null, upcoming: null };
+  }
+
+  const metaMap = await loadMembershipOrderMetaMap(
+    supabaseAdmin,
+    candidates.map((o: any) => o.id)
+  );
+
+  const activeList: MembershipOrderMetadata[] = [];
+  const upcomingList: MembershipOrderMetadata[] = [];
+
+  for (const ord of candidates) {
+    const meta = extractMembershipMetaFromOrder(ord, metaMap.get(ord.id));
+    if (!meta) continue;
+    const startMs = Date.parse(meta.startsAtIso);
+    const endMs = Date.parse(meta.endsAtIso);
+    if (!Number.isFinite(endMs) || endMs < nowMs) continue;
+
+    if (Number.isFinite(startMs) && startMs > nowMs) {
+      upcomingList.push(meta);
+    } else {
+      activeList.push(meta);
+    }
+  }
+
+  const pickBest = (items: MembershipOrderMetadata[]): ScheduledMembershipSummary | null => {
+    if (items.length === 0) return null;
+    const hasPremium = items.some((m) => m.tier === "beone_premium");
+    const targetTier: NewMembershipTier = hasPremium ? "beone_premium" : "beone_basic";
+    const matching = items.filter((m) => m.tier === targetTier);
+    const best = matching.reduce((acc, curr) =>
+      Date.parse(curr.endsAtIso) > Date.parse(acc.endsAtIso) ? curr : acc
+    );
+    return {
+      tier: best.tier,
+      startsAt: best.startsAt,
+      endsAt: best.endsAt,
+      startsAtIso: best.startsAtIso,
+      endsAtIso: best.endsAtIso,
+      periodLabel: best.periodLabel,
+    };
+  };
+
+  return {
+    activeNow: pickBest(activeList),
+    upcoming: pickBest(upcomingList),
+  };
+}
+
+/**
+ * 해당 회원이 기존 2026 비원 전용(`beone_member`) 강의에 수강 등록된 이력이 있는지 확인한다.
+ */
+async function hasLegacyBeOneCourseEnrollment(
+  supabaseAdmin: SupabaseClient,
+  userId: string
+): Promise<boolean> {
+  try {
+    const { data: enrollments } = await supabaseAdmin
+      .from("enrollments")
+      .select("course_id, is_deleted")
+      .eq("user_id", userId)
+      .limit(200);
+
+    const courseIds = Array.from(
+      new Set(
+        (enrollments || [])
+          .filter((e: any) => !e.is_deleted && e.course_id)
+          .map((e: any) => String(e.course_id))
+      )
+    );
+    if (courseIds.length === 0) return false;
+
+    const { data: courses } = await supabaseAdmin
+      .from("courses")
+      .select("id, category, min_member_grade")
+      .in("id", courseIds);
+
+    return (courses || []).some(
+      (c: any) => isBeOneMembershipCourse(c) && getCourseRequiredMemberGrade(c) === "beone_member"
+    );
+  } catch (err) {
+    console.warn("[membershipHandler] hasLegacyBeOneCourseEnrollment warning:", err);
+    return false;
+  }
+}
+
 /**
  * 멤버십 결제 승인 핸들러(KG이니시스 등) 및 관리자 부여에서 호출하는 공용 권한 부여 함수.
- * 관리자(admin / super_admin) 계정이 테스트 결제를 진행한 경우에는 관리자 권한을 덮어쓰지 않고 보존한다.
+ * - 관리자(admin / super_admin) 계정이 테스트 결제를 진행한 경우에는 관리자 권한을 덮어쓰지 않고 보존한다.
+ * - 시작일(`startsAt`, 예: 2027-01-01 00:00:00 KST)이 현재 시각보다 미래인 경우,
+ *   기존 등급(특히 2026.12.31까지 유지되는 `beone_member`)을 덮어쓰지 않고 유지하며
+ *   시작일이 도래하면 자동 전환되도록 예약 상태로 둔다.
  */
 export async function grantMembershipRole(
   supabaseAdmin: SupabaseClient,
   params: {
     userId: string;
     tier: NewMembershipTier;
+    startsAt?: string | null;
     expiresAt?: string | null;
     preserveAdminRole?: boolean;
   }
@@ -567,9 +695,10 @@ export async function grantMembershipRole(
   profile: any;
   missingExpiryColumn: boolean;
   preservedAdmin?: boolean;
+  scheduled?: boolean;
   error?: string;
 }> {
-  const { userId, tier, expiresAt, preserveAdminRole = false } = params;
+  const { userId, tier, startsAt, expiresAt, preserveAdminRole = false } = params;
   if (!userId || (tier !== "beone_basic" && tier !== "beone_premium")) {
     return {
       success: false,
@@ -586,6 +715,26 @@ export async function grantMembershipRole(
       profile: null,
       missingExpiryColumn: false,
       error: normalizedExpiry.error,
+    };
+  }
+
+  const startsAtMs = startsAt ? Date.parse(startsAt) : NaN;
+  const nowMs = Date.now();
+
+  // 시작일(예: 2027-01-01 00:00:00 KST)이 아직 도래하지 않았다면
+  // 기존 회원 등급(특히 2026.12.31까지 유효한 beone_member)을 덮어쓰지 않고 그대로 유지한다.
+  if (Number.isFinite(startsAtMs) && startsAtMs > nowMs) {
+    const { data: currentProfile } = await supabaseAdmin
+      .from("profiles")
+      .select("*")
+      .eq("id", userId)
+      .maybeSingle();
+
+    return {
+      success: true,
+      profile: currentProfile || null,
+      missingExpiryColumn: false,
+      scheduled: true,
     };
   }
 
@@ -643,7 +792,8 @@ export async function grantMembershipRole(
 
 /**
  * 멤버십 주문 환불 직후 회원의 등급과 만료일을 서버에서 즉시 재계산·회수한다.
- * - 다른 유효한 멤버십 결제 건이 남아 있으면 해당 상위 멤버십 등급 유지
+ * - 현재 이용 기간 중인 다른 유효한 멤버십 결제 건이 남아 있으면 해당 상위 멤버십 등급 유지
+ * - 2026-12-31 이전에 기존 `beone_member`였던 회원은 2026년 등급을 훼손하지 않고 유지
  * - 유효한 멤버십이 없으면 유료강의 이력 유무에 따라 `paid_member` 또는 `user`로 복구
  * - 관리자(admin / super_admin) 계정의 권한은 변경하지 않음
  */
@@ -676,52 +826,56 @@ export async function recalculateUserRoleAfterMembershipRefund(
   }
 
   const nowMs = Date.now();
-  const { data: otherOrders } = await supabaseAdmin
-    .from("orders")
-    .select("*")
-    .eq("user_id", userId)
-    .in("status", ["COMPLETED", "completed", "PAID", "paid"])
-    .order("created_at", { ascending: false })
-    .limit(50);
-
-  const candidates = (otherOrders || []).filter(
-    (o: any) => o.id !== refundedOrderId && !o.is_deleted
-  );
-  const metaMap = await loadMembershipOrderMetaMap(
+  const { activeNow } = await loadUserPaidMembershipWindows(
     supabaseAdmin,
-    candidates.map((o: any) => o.id)
+    userId,
+    nowMs,
+    refundedOrderId
   );
 
-  const remainingActive: MembershipOrderMetadata[] = [];
-  for (const ord of candidates) {
-    const meta = extractMembershipMetaFromOrder(ord, metaMap.get(ord.id));
-    if (!meta) continue;
-    const endMs = Date.parse(meta.endsAtIso);
-    if (Number.isFinite(endMs) && endMs >= nowMs) {
-      remainingActive.push(meta);
-    }
-  }
-
-  if (remainingActive.length > 0) {
-    const hasPremium = remainingActive.some((m) => m.tier === "beone_premium");
-    const targetRole: NewMembershipTier = hasPremium ? "beone_premium" : "beone_basic";
-    const matchingTierItems = remainingActive.filter((m) => m.tier === targetRole);
-    const latestEndIso = matchingTierItems.reduce((latest, curr) => {
-      return Date.parse(curr.endsAtIso) > Date.parse(latest) ? curr.endsAtIso : latest;
-    }, matchingTierItems[0].endsAtIso);
-
+  if (activeNow) {
     await safeUpdateProfileRoleAndExpiry(supabaseAdmin, userId, {
-      role: targetRole,
-      membership_expires_at: latestEndIso,
+      role: activeNow.tier,
+      membership_expires_at: activeNow.endsAtIso,
     });
 
     return {
       previousRole,
-      newRole: targetRole,
-      newExpiresAt: latestEndIso,
-      remainingActiveMemberships: remainingActive.length,
+      newRole: activeNow.tier,
+      newExpiresAt: activeNow.endsAtIso,
+      remainingActiveMemberships: 1,
       preservedAdmin: false,
     };
+  }
+
+  // 2026년 12월 31일까지 기존 비원 전용 회원 권한은 2027 멤버십 환불과 무관하게 유지
+  if (nowMs <= LEGACY_BEONE_EXPIRES_AT_MS) {
+    if (previousRole === "beone_member") {
+      return {
+        previousRole,
+        newRole: "beone_member",
+        newExpiresAt: profile?.membership_expires_at || LEGACY_BEONE_EXPIRES_AT_ISO,
+        remainingActiveMemberships: 0,
+        preservedAdmin: false,
+      };
+    }
+
+    if (
+      (previousRole === "beone_basic" || previousRole === "beone_premium") &&
+      (await hasLegacyBeOneCourseEnrollment(supabaseAdmin, userId))
+    ) {
+      await safeUpdateProfileRoleAndExpiry(supabaseAdmin, userId, {
+        role: "beone_member",
+        membership_expires_at: LEGACY_BEONE_EXPIRES_AT_ISO,
+      });
+      return {
+        previousRole,
+        newRole: "beone_member",
+        newExpiresAt: LEGACY_BEONE_EXPIRES_AT_ISO,
+        remainingActiveMemberships: 0,
+        preservedAdmin: false,
+      };
+    }
   }
 
   const hasPaidHistory = await hasPaidCoursePurchaseHistory(supabaseAdmin, userId);
@@ -742,7 +896,8 @@ export async function recalculateUserRoleAfterMembershipRefund(
 }
 
 /**
- * 단일 회원의 멤버십 만료 여부를 서버 시각(KST 기준)으로 점검하고 자동 전환한다.
+ * 단일 회원의 멤버십 상태(시작일 도래 자동 활성화 / 사전 덮어쓰기 복구 / 만료 자동 전환)를
+ * 서버 시각(KST 기준)으로 점검하고 동기화한다.
  */
 export async function syncUserMembershipExpiry(
   supabaseAdmin: SupabaseClient,
@@ -754,6 +909,7 @@ export async function syncUserMembershipExpiry(
   newRole: CanonicalUserRole;
   hasPaidHistory?: boolean;
   profile: any;
+  scheduledMembership: ScheduledMembershipSummary | null;
   missingExpiryColumn: boolean;
 }> {
   const { data: profile, error: fetchError } = await supabaseAdmin
@@ -767,6 +923,96 @@ export async function syncUserMembershipExpiry(
   }
 
   const previousRole = normalizeUserRole(profile.role);
+  const { activeNow, upcoming } = await loadUserPaidMembershipWindows(supabaseAdmin, userId, nowMs);
+
+  // 관리자는 등급 덮어쓰기 없이 예정 멤버십 정보만 반환
+  if (previousRole === "admin" || previousRole === "super_admin") {
+    return {
+      changed: false,
+      previousRole,
+      newRole: previousRole,
+      profile,
+      scheduledMembership: upcoming,
+      missingExpiryColumn: false,
+    };
+  }
+
+  // 1) 현재 이용 기간이 시작된 결제 완료 2027 멤버십(예: 2027-01-01 ~ 2027-01-31)이 있으면 자동 활성화
+  if (activeNow) {
+    const currentExpMs = profile.membership_expires_at
+      ? Date.parse(String(profile.membership_expires_at))
+      : NaN;
+    const targetExpMs = Date.parse(activeNow.endsAtIso);
+    const needsActivation =
+      previousRole !== activeNow.tier ||
+      !Number.isFinite(currentExpMs) ||
+      Math.abs(currentExpMs - targetExpMs) > 60_000;
+
+    if (needsActivation) {
+      const { data: updatedProfile, error: updateError, missingExpiryColumn } =
+        await safeUpdateProfileRoleAndExpiry(supabaseAdmin, userId, {
+          role: activeNow.tier,
+          membership_expires_at: activeNow.endsAtIso,
+        });
+      if (updateError) {
+        throw new Error(updateError.message || "예약 멤버십 자동 활성화에 실패했습니다.");
+      }
+      return {
+        changed: true,
+        previousRole,
+        newRole: activeNow.tier,
+        profile: updatedProfile || {
+          ...profile,
+          role: activeNow.tier,
+          membership_expires_at: activeNow.endsAtIso,
+        },
+        scheduledMembership: upcoming,
+        missingExpiryColumn,
+      };
+    }
+
+    return {
+      changed: false,
+      previousRole,
+      newRole: previousRole,
+      profile,
+      scheduledMembership: upcoming,
+      missingExpiryColumn: false,
+    };
+  }
+
+  // 2) 2027-01-01 이전 사전 결제 버그로 기존 `beone_member`가 미리 `beone_basic`/`beone_premium`으로
+  //    덮어써진 회원은 2026-12-31까지 `beone_member`로 자동 복구한다(예약 2027 주문은 1월 1일 자동 활성화).
+  if (
+    nowMs <= LEGACY_BEONE_EXPIRES_AT_MS &&
+    upcoming &&
+    (previousRole === "beone_basic" || previousRole === "beone_premium")
+  ) {
+    const hadLegacy = await hasLegacyBeOneCourseEnrollment(supabaseAdmin, userId);
+    if (hadLegacy) {
+      const { data: restoredProfile, error: restoreErr, missingExpiryColumn } =
+        await safeUpdateProfileRoleAndExpiry(supabaseAdmin, userId, {
+          role: "beone_member",
+          membership_expires_at: LEGACY_BEONE_EXPIRES_AT_ISO,
+        });
+      if (!restoreErr) {
+        return {
+          changed: true,
+          previousRole,
+          newRole: "beone_member",
+          profile: restoredProfile || {
+            ...profile,
+            role: "beone_member",
+            membership_expires_at: LEGACY_BEONE_EXPIRES_AT_ISO,
+          },
+          scheduledMembership: upcoming,
+          missingExpiryColumn,
+        };
+      }
+    }
+  }
+
+  // 3) 만료된 멤버십 자동 전환 (활성화된 2027 멤버십이 없는 경우)
   const expired = isMembershipExpired(previousRole, profile.membership_expires_at, nowMs);
 
   if (!expired) {
@@ -775,6 +1021,7 @@ export async function syncUserMembershipExpiry(
       previousRole,
       newRole: previousRole,
       profile,
+      scheduledMembership: upcoming,
       missingExpiryColumn: false,
     };
   }
@@ -798,12 +1045,13 @@ export async function syncUserMembershipExpiry(
     newRole,
     hasPaidHistory,
     profile: updatedProfile,
+    scheduledMembership: upcoming,
     missingExpiryColumn,
   };
 }
 
 /**
- * 만료된 모든 멤버십 회원을 일괄 스캔하여 자동 전환한다.
+ * 만료된 멤버십 정리 및 시작일이 도래한 예약 멤버십(예: 2027-01-01) 일괄 동기화
  */
 export async function expireAllExpiredMemberships(
   supabaseAdmin: SupabaseClient,
@@ -811,6 +1059,7 @@ export async function expireAllExpiredMemberships(
 ): Promise<{
   scannedCount: number;
   expiredCount: number;
+  activatedCount: number;
   transitionedToPaidCount: number;
   transitionedToUserCount: number;
   missingExpiryColumn: boolean;
@@ -822,17 +1071,64 @@ export async function expireAllExpiredMemberships(
     newRole: CanonicalUserRole;
   }>;
 }> {
-  const { data: candidates, error } = await supabaseAdmin
-    .from("profiles")
-    .select("*")
-    .in("role", ["beone_member", "bione_member", "beone_basic", "beone_premium"]);
+  const [candidatesRes, paidOrdersRes] = await Promise.all([
+    supabaseAdmin
+      .from("profiles")
+      .select("*")
+      .in("role", ["beone_member", "bione_member", "beone_basic", "beone_premium"]),
+    supabaseAdmin
+      .from("orders")
+      .select("*")
+      .in("status", ["COMPLETED", "completed", "PAID", "paid"])
+      .order("created_at", { ascending: false })
+      .limit(1000),
+  ]);
 
-  if (error) {
-    throw new Error(error.message || "멤버십 회원 목록 조회에 실패했습니다.");
+  if (candidatesRes.error) {
+    throw new Error(candidatesRes.error.message || "멤버십 회원 목록 조회에 실패했습니다.");
   }
 
-  const activeCandidates = (candidates || []).filter((row: any) => !row.is_deleted);
+  const paidOrders = (paidOrdersRes.data || []).filter((o: any) => !o.is_deleted);
+  const metaMap = await loadMembershipOrderMetaMap(
+    supabaseAdmin,
+    paidOrders.map((o: any) => o.id)
+  );
+
+  // 시작일이 도래하여 현재 유효한 결제 완료 멤버십 사용자 맵
+  const activePaidUserIds = new Set<string>();
+  for (const ord of paidOrders) {
+    const meta = extractMembershipMetaFromOrder(ord, metaMap.get(ord.id));
+    if (!meta || !ord.user_id) continue;
+    const startMs = Date.parse(meta.startsAtIso);
+    const endMs = Date.parse(meta.endsAtIso);
+    if (Number.isFinite(endMs) && endMs >= nowMs && (!Number.isFinite(startMs) || startMs <= nowMs)) {
+      activePaidUserIds.add(String(ord.user_id));
+    }
+  }
+
+  const candidateMap = new Map<string, any>();
+  for (const row of candidatesRes.data || []) {
+    if (!row.is_deleted && row.id) {
+      candidateMap.set(String(row.id), row);
+    }
+  }
+
+  const missingPaidProfileIds = Array.from(activePaidUserIds).filter((uid) => !candidateMap.has(uid));
+  if (missingPaidProfileIds.length > 0) {
+    const { data: extraProfiles } = await supabaseAdmin
+      .from("profiles")
+      .select("*")
+      .in("id", missingPaidProfileIds);
+    for (const p of extraProfiles || []) {
+      if (!p.is_deleted && p.id) {
+        candidateMap.set(String(p.id), p);
+      }
+    }
+  }
+
+  const activeCandidates = Array.from(candidateMap.values());
   let expiredCount = 0;
+  let activatedCount = 0;
   let transitionedToPaidCount = 0;
   let transitionedToUserCount = 0;
   let missingExpiryColumn = false;
@@ -845,46 +1141,39 @@ export async function expireAllExpiredMemberships(
   }> = [];
 
   for (const row of activeCandidates) {
-    const previousRole = normalizeUserRole(row.role);
-    if (!isMembershipExpired(previousRole, row.membership_expires_at, nowMs)) {
-      continue;
+    try {
+      const synced = await syncUserMembershipExpiry(supabaseAdmin, row.id, nowMs);
+      if (synced.missingExpiryColumn) {
+        missingExpiryColumn = true;
+      }
+      if (!synced.changed) continue;
+
+      if (synced.newRole === "beone_basic" || synced.newRole === "beone_premium") {
+        activatedCount++;
+      } else if (synced.newRole === "paid_member") {
+        expiredCount++;
+        transitionedToPaidCount++;
+      } else if (synced.newRole === "user") {
+        expiredCount++;
+        transitionedToUserCount++;
+      }
+
+      transitions.push({
+        userId: row.id,
+        name: row.name || "",
+        email: row.email || "",
+        previousRole: synced.previousRole,
+        newRole: synced.newRole,
+      });
+    } catch (err) {
+      console.error(`[expireAllExpiredMemberships] Failed for user ${row.id}:`, err);
     }
-
-    expiredCount++;
-    const hasPaid = await hasPaidCoursePurchaseHistory(supabaseAdmin, row.id);
-    const newRole: CanonicalUserRole = hasPaid ? "paid_member" : "user";
-
-    const updateRes = await safeUpdateProfileRoleAndExpiry(supabaseAdmin, row.id, {
-      role: newRole,
-      membership_expires_at: null,
-    });
-
-    if (updateRes.missingExpiryColumn) {
-      missingExpiryColumn = true;
-    }
-    if (updateRes.error) {
-      console.error(`[expireAllExpiredMemberships] Failed for user ${row.id}:`, updateRes.error);
-      continue;
-    }
-
-    if (newRole === "paid_member") {
-      transitionedToPaidCount++;
-    } else {
-      transitionedToUserCount++;
-    }
-
-    transitions.push({
-      userId: row.id,
-      name: row.name || "",
-      email: row.email || "",
-      previousRole,
-      newRole,
-    });
   }
 
   return {
     scannedCount: activeCandidates.length,
     expiredCount,
+    activatedCount,
     transitionedToPaidCount,
     transitionedToUserCount,
     missingExpiryColumn,
@@ -1398,10 +1687,19 @@ export async function handleMembershipAction(params: {
     // 3-D. 만료된 멤버십 전체 일괄 정리
     if (action === "admin-expire-memberships") {
       const summary = await expireAllExpiredMemberships(supabaseAdmin);
+      const parts: string[] = [];
+      if (summary.activatedCount > 0) {
+        parts.push(`예약 멤버십 시작 활성화 ${summary.activatedCount}명`);
+      }
+      if (summary.expiredCount > 0) {
+        parts.push(
+          `만료 회원 ${summary.expiredCount}명 정리 (유료회원 ${summary.transitionedToPaidCount}명, 일반회원 ${summary.transitionedToUserCount}명)`
+        );
+      }
       const message =
-        summary.expiredCount === 0
-          ? `전체 멤버십 회원 ${summary.scannedCount}명을 점검했으며, 현재 만료 전환 대상이 없습니다.`
-          : `만료 회원 ${summary.expiredCount}명 정리 완료 (유료회원 전환 ${summary.transitionedToPaidCount}명, 일반회원 전환 ${summary.transitionedToUserCount}명).`;
+        parts.length === 0
+          ? `전체 멤버십 회원 ${summary.scannedCount}명을 점검했으며, 현재 전환 대상이 없습니다.`
+          : `${parts.join(" / ")} 완료.`;
 
       return {
         httpStatus: 200,

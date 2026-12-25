@@ -35,6 +35,7 @@ import {
   hasAnyActiveBeOneMembership,
   isAnyMembershipRole,
   isBeOneMembershipCourse,
+  isNewMembershipPendingStart,
   normalizeUserRole,
 } from '@/lib/memberGrades';
 import { Progress } from '@/components/ui/progress';
@@ -863,6 +864,56 @@ export default function MyPage() {
                    <p className="text-gray-400 font-bold text-xs sm:text-sm truncate mt-0.5">{user?.email}</p>
                    {user && (() => {
                      const normalizedRole = normalizeUserRole(user.role);
+                     const pendingNewStart = isNewMembershipPendingStart(normalizedRole);
+                     const scheduled = user.scheduled_membership || null;
+
+                     // 2027-01-01 이전에 DB role이 이미 베이직/프리미엄으로 기록된 회원:
+                     // 2026.12.31까지 기존 비원 전용 등급 유지 + 2027.01.01 시작 예정 등급 함께 안내
+                     if (pendingNewStart) {
+                       const scheduledTone =
+                         normalizedRole === 'beone_premium'
+                           ? {
+                               box: 'bg-purple-50 border-purple-200',
+                               year: 'bg-purple-600 text-white',
+                               title: 'text-purple-900',
+                               expiry: 'text-purple-700',
+                             }
+                           : {
+                               box: 'bg-sky-50 border-sky-200',
+                               year: 'bg-sky-600 text-white',
+                               title: 'text-sky-900',
+                               expiry: 'text-sky-700',
+                             };
+
+                       return (
+                         <div className="mt-3 space-y-2">
+                           <div className="rounded-xl border px-3.5 py-3 flex flex-col items-start lg:items-center gap-1.5 bg-emerald-50 border-emerald-200">
+                             <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-black tracking-tight bg-emerald-600 text-white">
+                               2026년 등급
+                             </span>
+                             <span className="text-base sm:text-lg font-black leading-tight tracking-tight text-emerald-900">
+                               {getMemberGradeLabel('beone_member')}
+                             </span>
+                             <span className="text-xs font-bold tabular-nums text-emerald-700">
+                               2026.12.31까지 유효
+                             </span>
+                           </div>
+
+                           <div className={`rounded-xl border px-3.5 py-3 flex flex-col items-start lg:items-center gap-1.5 ${scheduledTone.box}`}>
+                             <span className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-black tracking-tight ${scheduledTone.year}`}>
+                               2027년 등급 (1월 1일 시작)
+                             </span>
+                             <span className={`text-base sm:text-lg font-black leading-tight tracking-tight ${scheduledTone.title}`}>
+                               {getMemberGradeLabel(normalizedRole)}
+                             </span>
+                             <span className={`text-xs font-bold tabular-nums ${scheduledTone.expiry}`}>
+                               2027.01.01 ~ 2027.01.31
+                             </span>
+                           </div>
+                         </div>
+                       );
+                     }
+
                      const expiry = isAnyMembershipRole(normalizedRole)
                        ? formatKstDate(
                            getEffectiveMembershipExpiresAt(normalizedRole, user.membership_expires_at)
@@ -903,26 +954,61 @@ export default function MyPage() {
                                  expiry: 'text-slate-500',
                                };
 
+                     const scheduledTone =
+                       scheduled?.tier === 'beone_premium'
+                         ? {
+                             box: 'bg-purple-50 border-purple-200',
+                             year: 'bg-purple-600 text-white',
+                             title: 'text-purple-900',
+                             expiry: 'text-purple-700',
+                           }
+                         : {
+                             box: 'bg-sky-50 border-sky-200',
+                             year: 'bg-sky-600 text-white',
+                             title: 'text-sky-900',
+                             expiry: 'text-sky-700',
+                           };
+
                      return (
-                       <div
-                         className={`mt-3 rounded-xl border px-3.5 py-3 flex flex-col items-start lg:items-center gap-1.5 ${toneClasses.box}`}
-                       >
-                         {yearLabel && (
-                           <span
-                             className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-black tracking-tight ${toneClasses.year}`}
+                       <div className="mt-3 space-y-2">
+                         <div
+                           className={`rounded-xl border px-3.5 py-3 flex flex-col items-start lg:items-center gap-1.5 ${toneClasses.box}`}
+                         >
+                           {yearLabel && (
+                             <span
+                               className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-black tracking-tight ${toneClasses.year}`}
+                             >
+                               {yearLabel}
+                             </span>
+                           )}
+                           <span className={`text-base sm:text-lg font-black leading-tight tracking-tight ${toneClasses.title}`}>
+                             {getMemberGradeLabel(normalizedRole)}
+                           </span>
+                           {expiry && (
+                             <span className={`text-xs font-bold tabular-nums ${toneClasses.expiry}`}>
+                               {(normalizedRole === 'beone_basic' || normalizedRole === 'beone_premium') && expiry === '2027.01.31'
+                                 ? '2027.01.01 ~ 2027.01.31'
+                                 : `${expiry}까지 유효`}
+                             </span>
+                           )}
+                         </div>
+
+                         {scheduled && (
+                           <div
+                             className={`rounded-xl border px-3.5 py-3 flex flex-col items-start lg:items-center gap-1.5 ${scheduledTone.box}`}
                            >
-                             {yearLabel}
-                           </span>
-                         )}
-                         <span className={`text-base sm:text-lg font-black leading-tight tracking-tight ${toneClasses.title}`}>
-                           {getMemberGradeLabel(normalizedRole)}
-                         </span>
-                         {expiry && (
-                           <span className={`text-xs font-bold tabular-nums ${toneClasses.expiry}`}>
-                             {(normalizedRole === 'beone_basic' || normalizedRole === 'beone_premium') && expiry === '2027.01.31'
-                               ? '2027.01.01 ~ 2027.01.31'
-                               : `${expiry}까지 유효`}
-                           </span>
+                             <span
+                               className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-black tracking-tight ${scheduledTone.year}`}
+                             >
+                               2027년 등급 (1월 1일 시작)
+                             </span>
+                             <span className={`text-base sm:text-lg font-black leading-tight tracking-tight ${scheduledTone.title}`}>
+                               {getMemberGradeLabel(scheduled.tier)}
+                             </span>
+                             <span className={`text-xs font-bold tabular-nums ${scheduledTone.expiry}`}>
+                               {String(scheduled.startsAt || '2027-01-01').replace(/-/g, '.')} ~ {String(scheduled.endsAt || '2027-01-31').replace(/-/g, '.')}
+                             </span>
+                           </div>
                          )}
                        </div>
                      );

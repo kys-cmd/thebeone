@@ -1316,6 +1316,7 @@ export async function completeApprovedOrdersAndEnroll(
         await grantMembershipRole(supabaseAdmin, {
           userId: ord.user_id,
           tier: memMeta.tier,
+          startsAt: memMeta.startsAtIso,
           expiresAt: memMeta.endsAtIso,
           preserveAdminRole: true,
         }).catch((e) => console.warn("[completeApprovedOrdersAndEnroll] Idempotent membership sync warning:", e));
@@ -1443,6 +1444,7 @@ export async function completeApprovedOrdersAndEnroll(
       await grantMembershipRole(supabaseAdmin, {
         userId: ord.user_id,
         tier: memMeta.tier,
+        startsAt: memMeta.startsAtIso,
         expiresAt: memMeta.endsAtIso,
         preserveAdminRole: true,
       });

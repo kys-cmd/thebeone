@@ -136,9 +136,11 @@ export const authService = {
           }
         }
 
-        // 만료된 멤버십(예: 2027-01-01 KST 이후 기존 비원 전용 회원 또는 만료일 경과 멤버십)은
-        // 접속 즉시 서버에서 유료강의 구매 이력을 확인해 paid_member 또는 user로 자동 전환한다.
-        if (isMembershipExpired(resolvedProfile.role, resolvedProfile.membership_expires_at)) {
+        // 비관리자 회원은 접속 시 서버에서 멤버십 상태(예약 멤버십 시작일 자동 활성화,
+        // 사전 덮어쓰기 복구, 만료 자동 전환 및 2027 예약 멤버십 정보)를 동기화한다.
+        if (resolvedProfile.role !== 'admin' && resolvedProfile.role !== 'super_admin') {
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timeoutId = controller ? setTimeout(() => controller.abort(), 5000) : null;
           try {
             const syncRes = await fetch('/api/core-api', {
               method: 'POST',
@@ -150,18 +152,27 @@ export const authService = {
                 action: 'sync-membership-expiry',
                 userId: session.user.id,
               }),
+              signal: controller?.signal,
             });
             if (syncRes.ok) {
               const syncJson = await syncRes.json().catch(() => null);
-              if (syncJson?.status === 'success' && syncJson?.profile) {
+              if (syncJson?.status === 'success') {
+                if (syncJson?.profile) {
+                  resolvedProfile = {
+                    ...resolvedProfile,
+                    ...syncJson.profile,
+                  };
+                }
                 resolvedProfile = {
                   ...resolvedProfile,
-                  ...syncJson.profile,
+                  scheduled_membership: syncJson?.scheduledMembership ?? null,
                 };
               }
             }
           } catch (syncErr) {
-            console.warn('Auto membership expiry sync failed, applying local effective role:', syncErr);
+            console.warn('Auto membership sync failed, applying local effective role:', syncErr);
+          } finally {
+            if (timeoutId) clearTimeout(timeoutId);
           }
 
           // 서버 동기화가 일시 실패하더라도 만료된 멤버십 권한이 유출되지 않도록 안전 차단
