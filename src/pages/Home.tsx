@@ -8,7 +8,6 @@ import { cmsService, Banner, SiteConfig } from '@/services/cmsService';
 import { courseService } from '@/services/courseService';
 import { reviewService, Review } from '@/services/reviewService';
 import { Course } from '@/types';
-import { supabase } from '@/lib/supabase';
 import { CourseClosedBadge, isCourseRegistrationClosed } from '@/components/course/CourseClosedBadge';
 
 export default function Home() {
@@ -17,7 +16,7 @@ export default function Home() {
   const [bestReviews, setBestReviews] = useState<Review[]>([]);
   const [siteConfig, setSiteConfig] = useState<SiteConfig | null>(null);
   const [currentSlide, setCurrentSlide] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [bannersLoading, setBannersLoading] = useState(true);
   const [latestNotice, setLatestNotice] = useState<any>(null);
   const touchStartXRef = useRef<number | null>(null);
 
@@ -71,14 +70,15 @@ export default function Home() {
 
     const loadData = async () => {
       try {
-        setLoading(true);
         await Promise.all([
           cmsService.getBanners('main')
             .then(data => setBanners(data || []))
-            .catch(err => console.error('Failed to load banners in loadData', err)),
+            .catch(err => console.error('Failed to load banners in loadData', err))
+            .finally(() => setBannersLoading(false)),
           courseService.getCourses()
             .then(async (data) => {
               const rawCourses = data || [];
+              setCourses(rawCourses);
               const countTargetIds = rawCourses
                 .filter(
                   (c) =>
@@ -88,74 +88,34 @@ export default function Home() {
                 )
                 .map((c) => c.id);
 
-              let countsMap: Record<string, number> = {};
               if (countTargetIds.length > 0) {
                 try {
-                  countsMap = await courseService.getCourseEnrollmentCounts(countTargetIds);
+                  const countsMap = await courseService.getCourseEnrollmentCounts(countTargetIds);
+                  setCourses(rawCourses.map((c) =>
+                    countTargetIds.includes(c.id)
+                      ? { ...c, enrolled_count: countsMap[c.id] ?? 0 }
+                      : c
+                  ));
                 } catch {
-                  countsMap = {};
+                  // Keep initial course list visible even if enrollment count lookup fails
                 }
               }
-
-              const enriched = rawCourses.map((c) =>
-                countTargetIds.includes(c.id)
-                  ? { ...c, enrolled_count: countsMap[c.id] ?? 0 }
-                  : c
-              );
-              setCourses(enriched);
             })
             .catch(err => console.error('Failed to load courses in loadData', err)),
           reviewService.getBestReviews()
-            .then(async (data) => {
-              if (data && data.length > 0) {
-                const userIds = data.map(r => r.user_id).filter(id => !!id);
-                if (userIds.length > 0) {
-                  try {
-                    const { data: profiles, error } = await supabase
-                      .from('profiles')
-                      .select('id, name, nickname, avatar_url')
-                      .in('id', userIds);
-                    if (profiles && !error) {
-                      const updatedReviews = data.map(r => {
-                        const prof = profiles.find(p => p.id === r.user_id);
-                        if (prof) {
-                          return {
-                            ...r,
-                            user_name: prof.nickname || prof.name || r.user_name || '익명 수강생',
-                            user_avatar: prof.avatar_url || r.user_avatar
-                          };
-                        }
-                        return r;
-                      });
-                      setBestReviews(updatedReviews);
-                      return;
-                    }
-                  } catch (pErr) {
-                    console.error('Failed to fetch profiles for reviews', pErr);
-                  }
-                }
-              }
-              setBestReviews(data || []);
-            })
+            .then(data => setBestReviews(data || []))
             .catch(err => console.error('Failed to load reviews in loadData', err)),
           cmsService.getSiteConfig()
             .then(data => setSiteConfig(data))
             .catch(err => console.error('Failed to load site config in loadData', err)),
-          cmsService.getSupportContent('notice')
-            .then(data => {
-              if (data && data.length > 0) {
-                const activeOnes = data.filter(n => n.active);
-                setLatestNotice(activeOnes.length > 0 ? activeOnes[0] : data[0]);
-              } else {
-                setLatestNotice(null);
-              }
-            })
+          cmsService.getLatestNotice()
+            .then(notice => setLatestNotice(notice))
             .catch(err => console.error('Failed to load notice in loadData', err))
         ]);
       } catch (error) {
         console.error('Failed to load home data', error);
       } finally {
-        setLoading(false);
+        setBannersLoading(false);
       }
     };
 
@@ -230,7 +190,7 @@ export default function Home() {
       {/* Hero Banner Carousel (Responsive for Mobile + Desktop with Touch Swipe) */}
       <section className="mt-0 md:mt-6 overflow-hidden">
         <div className="container mx-auto px-0 sm:px-4">
-          {!loading ? (
+          {!bannersLoading ? (
             <div
               className="relative w-full md:aspect-[1920/450] rounded-none sm:rounded-2xl overflow-hidden shadow-md sm:shadow-xl bg-slate-900"
               onTouchStart={handleTouchStart}

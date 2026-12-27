@@ -9,6 +9,68 @@ import {
   normalizePhone,
 } from '@/lib/profile';
 import { getEffectiveUserRole, isMembershipExpired } from '@/lib/memberGrades';
+import { useAuthStore } from '@/store/useAuthStore';
+
+let inFlightProfilePromise: Promise<Profile | null> | null = null;
+const lastMembershipSyncByUser = new Map<string, number>();
+const MEMBERSHIP_SYNC_COOLDOWN_MS = 20_000;
+
+function triggerBackgroundMembershipSync(userId: string, accessToken?: string) {
+  if (!userId || !accessToken) return;
+  const now = Date.now();
+  const lastAt = lastMembershipSyncByUser.get(userId) || 0;
+  if (now - lastAt < MEMBERSHIP_SYNC_COOLDOWN_MS) return;
+  lastMembershipSyncByUser.set(userId, now);
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 5000) : null;
+
+  fetch('/api/core-api', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      action: 'sync-membership-expiry',
+      userId,
+    }),
+    signal: controller?.signal,
+  })
+    .then(async (syncRes) => {
+      if (!syncRes.ok) return;
+      const syncJson = await syncRes.json().catch(() => null);
+      if (syncJson?.status !== 'success') return;
+
+      const storeState = useAuthStore.getState();
+      if (!storeState.user || storeState.user.id !== userId) return;
+
+      const nextProfile: Profile = {
+        ...storeState.user,
+        ...(syncJson?.profile || {}),
+        scheduled_membership: syncJson?.scheduledMembership ?? null,
+      };
+      if (isMembershipExpired(nextProfile.role, nextProfile.membership_expires_at)) {
+        nextProfile.role = getEffectiveUserRole(nextProfile.role, nextProfile.membership_expires_at);
+      }
+
+      const changed =
+        nextProfile.role !== storeState.user.role ||
+        nextProfile.membership_expires_at !== storeState.user.membership_expires_at ||
+        JSON.stringify(nextProfile.scheduled_membership ?? null) !==
+          JSON.stringify(storeState.user.scheduled_membership ?? null);
+
+      if (changed) {
+        storeState.setUser(nextProfile, storeState.provider);
+      }
+    })
+    .catch((syncErr) => {
+      console.warn('Background membership sync failed:', syncErr);
+    })
+    .finally(() => {
+      if (timeoutId) clearTimeout(timeoutId);
+    });
+}
 
 /** DB의 휴대폰 번호 고유 인덱스 위반(중복 가입)인지 판별한다. */
 export const isDuplicatePhoneError = (error: any) => {
@@ -34,6 +96,10 @@ export const isDuplicateEmailError = (error: any) => {
 
 export const authService = {
   async getCurrentProfile(): Promise<Profile | null> {
+    if (inFlightProfilePromise) {
+      return inFlightProfilePromise;
+    }
+    inFlightProfilePromise = (async () => {
     try {
       const { data: { session }, error: sessionError } = await supabase.auth.getSession();
       
@@ -136,52 +202,15 @@ export const authService = {
           }
         }
 
-        // 비관리자 회원은 접속 시 서버에서 멤버십 상태(예약 멤버십 시작일 자동 활성화,
-        // 사전 덮어쓰기 복구, 만료 자동 전환 및 2027 예약 멤버십 정보)를 동기화한다.
+        // 비관리자 회원은 로그인/초기 로딩을 블로킹하지 않고 백그라운드에서 멤버십 상태 동기화
         if (resolvedProfile.role !== 'admin' && resolvedProfile.role !== 'super_admin') {
-          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-          const timeoutId = controller ? setTimeout(() => controller.abort(), 5000) : null;
-          try {
-            const syncRes = await fetch('/api/core-api', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(session.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
-              },
-              body: JSON.stringify({
-                action: 'sync-membership-expiry',
-                userId: session.user.id,
-              }),
-              signal: controller?.signal,
-            });
-            if (syncRes.ok) {
-              const syncJson = await syncRes.json().catch(() => null);
-              if (syncJson?.status === 'success') {
-                if (syncJson?.profile) {
-                  resolvedProfile = {
-                    ...resolvedProfile,
-                    ...syncJson.profile,
-                  };
-                }
-                resolvedProfile = {
-                  ...resolvedProfile,
-                  scheduled_membership: syncJson?.scheduledMembership ?? null,
-                };
-              }
-            }
-          } catch (syncErr) {
-            console.warn('Auto membership sync failed, applying local effective role:', syncErr);
-          } finally {
-            if (timeoutId) clearTimeout(timeoutId);
-          }
-
-          // 서버 동기화가 일시 실패하더라도 만료된 멤버십 권한이 유출되지 않도록 안전 차단
           if (isMembershipExpired(resolvedProfile.role, resolvedProfile.membership_expires_at)) {
             resolvedProfile = {
               ...resolvedProfile,
               role: getEffectiveUserRole(resolvedProfile.role, resolvedProfile.membership_expires_at),
             };
           }
+          triggerBackgroundMembershipSync(session.user.id, session.access_token);
         }
 
         return resolvedProfile;
@@ -206,6 +235,12 @@ export const authService = {
     } catch (error) {
       console.error('Error in getCurrentProfile:', error);
       return null;
+    }
+    })();
+    try {
+      return await inFlightProfilePromise;
+    } finally {
+      inFlightProfilePromise = null;
     }
   },
 

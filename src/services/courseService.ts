@@ -37,17 +37,48 @@ export function calculateDurationExpiresAt(
   return null;
 }
 
-export const courseService = {
-  async getCourses() {
-    const { data, error } = await supabase
-      .from('courses')
-      .select('*')
-      .eq('is_deleted', false)
-      .eq('status', 'published')
-      .order('created_at', { ascending: false });
+const COURSES_CACHE_TTL_MS = 20_000;
+const ENROLLMENT_COUNTS_CACHE_TTL_MS = 15_000;
 
-    if (error) throw error;
-    return data as Course[];
+let coursesCache: { data: Course[]; ts: number } | null = null;
+let coursesInFlight: Promise<Course[]> | null = null;
+
+const enrollmentCountsCache = new Map<string, { data: Record<string, number>; ts: number }>();
+const enrollmentCountsInFlight = new Map<string, Promise<Record<string, number>>>();
+
+export const courseService = {
+  invalidateCoursesCache() {
+    coursesCache = null;
+    enrollmentCountsCache.clear();
+  },
+
+  async getCourses() {
+    if (coursesCache && Date.now() - coursesCache.ts < COURSES_CACHE_TTL_MS) {
+      return coursesCache.data;
+    }
+    if (coursesInFlight) {
+      return coursesInFlight;
+    }
+
+    coursesInFlight = (async () => {
+      const { data, error } = await supabase
+        .from('courses')
+        .select('*')
+        .eq('is_deleted', false)
+        .eq('status', 'published')
+        .order('created_at', { ascending: false });
+
+      if (error) throw error;
+      const list = (data || []) as Course[];
+      coursesCache = { data: list, ts: Date.now() };
+      return list;
+    })();
+
+    try {
+      return await coursesInFlight;
+    } finally {
+      coursesInFlight = null;
+    }
   },
 
   async getAllCoursesAsAdmin() {
@@ -88,6 +119,7 @@ export const courseService = {
       .single();
 
     if (error) throw error;
+    coursesCache = null;
     return data as Course;
   },
 
@@ -100,6 +132,7 @@ export const courseService = {
       .single();
 
     if (error) throw error;
+    coursesCache = null;
     return data as Course;
   },
 
@@ -111,6 +144,7 @@ export const courseService = {
       .eq('id', id);
 
     if (error) throw error;
+    coursesCache = null;
   },
 
   async checkEnrollment(userId: string, courseId: string) {
@@ -370,53 +404,73 @@ export const courseService = {
   },
 
   async getCourseEnrollmentCounts(courseIds: string[]): Promise<Record<string, number>> {
-    const validIds = Array.from(new Set((courseIds || []).filter(Boolean)));
+    const validIds = Array.from(new Set((courseIds || []).filter(Boolean))).sort();
     if (validIds.length === 0) return {};
 
-    try {
-      const response = await fetch('/api/core-api', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'get-course-enrollment-counts',
-          courseIds: validIds
-        })
-      });
+    const cacheKey = validIds.join(',');
+    const cached = enrollmentCountsCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < ENROLLMENT_COUNTS_CACHE_TTL_MS) {
+      return cached.data;
+    }
+    const existing = enrollmentCountsInFlight.get(cacheKey);
+    if (existing) return existing;
 
-      if (response.ok) {
-        const result = await safeResponseJson(response, null);
-        if (result && result.status === 'success' && result.counts) {
-          return result.counts as Record<string, number>;
+    const req = (async () => {
+      try {
+        const response = await fetch('/api/core-api', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'get-course-enrollment-counts',
+            courseIds: validIds
+          })
+        });
+
+        if (response.ok) {
+          const result = await safeResponseJson(response, null);
+          if (result && result.status === 'success' && result.counts) {
+            const counts = result.counts as Record<string, number>;
+            enrollmentCountsCache.set(cacheKey, { data: counts, ts: Date.now() });
+            return counts;
+          }
         }
+      } catch (err) {
+        console.warn('[courseService.getCourseEnrollmentCounts] Fallback to direct query:', err);
       }
-    } catch (err) {
-      console.warn('[courseService.getCourseEnrollmentCounts] Fallback to direct query:', err);
-    }
 
-    const { data, error } = await supabase
-      .from('enrollments')
-      .select('course_id, user_id, status')
-      .in('course_id', validIds)
-      .eq('is_deleted', false);
+      const { data, error } = await supabase
+        .from('enrollments')
+        .select('course_id, user_id, status')
+        .in('course_id', validIds)
+        .eq('is_deleted', false);
 
-    if (error) throw error;
-    const revokedStatuses = new Set(['expired', 'cancelled', 'canceled', 'refunded']);
-    const usersByCourse = new Map<string, Set<string>>();
-    for (const row of data || []) {
-      const r = row as any;
-      if (!r.course_id || !r.user_id) continue;
-      if (revokedStatuses.has(String(r.status || '').trim().toLowerCase())) continue;
-      if (!usersByCourse.has(r.course_id)) {
-        usersByCourse.set(r.course_id, new Set<string>());
+      if (error) throw error;
+      const revokedStatuses = new Set(['expired', 'cancelled', 'canceled', 'refunded']);
+      const usersByCourse = new Map<string, Set<string>>();
+      for (const row of data || []) {
+        const r = row as any;
+        if (!r.course_id || !r.user_id) continue;
+        if (revokedStatuses.has(String(r.status || '').trim().toLowerCase())) continue;
+        if (!usersByCourse.has(r.course_id)) {
+          usersByCourse.set(r.course_id, new Set<string>());
+        }
+        usersByCourse.get(r.course_id)!.add(r.user_id);
       }
-      usersByCourse.get(r.course_id)!.add(r.user_id);
-    }
 
-    const counts: Record<string, number> = {};
-    for (const id of validIds) {
-      counts[id] = usersByCourse.get(id)?.size || 0;
+      const counts: Record<string, number> = {};
+      for (const id of validIds) {
+        counts[id] = usersByCourse.get(id)?.size || 0;
+      }
+      enrollmentCountsCache.set(cacheKey, { data: counts, ts: Date.now() });
+      return counts;
+    })();
+
+    enrollmentCountsInFlight.set(cacheKey, req);
+    try {
+      return await req;
+    } finally {
+      enrollmentCountsInFlight.delete(cacheKey);
     }
-    return counts;
   },
 
   async getEnrollmentCount(courseId: string) {

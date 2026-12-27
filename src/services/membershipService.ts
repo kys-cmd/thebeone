@@ -71,21 +71,42 @@ async function getAccessToken(): Promise<string | null> {
   return session?.access_token || null;
 }
 
+let membershipSettingsCache: { data: MembershipSystemSettings; ts: number } | null = null;
+let membershipSettingsInFlight: Promise<MembershipSystemSettings> | null = null;
+const MEMBERSHIP_SETTINGS_TTL_MS = 15_000;
+
 export const membershipService = {
   /**
    * 공개 멤버십 설정 조회 (비원 멤버십 페이지 & 장바구니)
    */
-  async getSettings(): Promise<MembershipSystemSettings> {
-    const res = await fetch("/api/core-api", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "get-membership-settings" }),
-    });
-    const data = await safeResponseJson(res);
-    if (!res.ok || data?.status !== "success") {
-      return normalizeMembershipSettings(DEFAULT_MEMBERSHIP_SETTINGS);
+  async getSettings(forceRefresh = false): Promise<MembershipSystemSettings> {
+    if (!forceRefresh && membershipSettingsCache && Date.now() - membershipSettingsCache.ts < MEMBERSHIP_SETTINGS_TTL_MS) {
+      return membershipSettingsCache.data;
     }
-    return normalizeMembershipSettings(data.settings);
+    if (!forceRefresh && membershipSettingsInFlight) {
+      return membershipSettingsInFlight;
+    }
+
+    membershipSettingsInFlight = (async () => {
+      const res = await fetch("/api/core-api", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "get-membership-settings" }),
+      });
+      const data = await safeResponseJson(res);
+      if (!res.ok || data?.status !== "success") {
+        return normalizeMembershipSettings(DEFAULT_MEMBERSHIP_SETTINGS);
+      }
+      const normalized = normalizeMembershipSettings(data.settings);
+      membershipSettingsCache = { data: normalized, ts: Date.now() };
+      return normalized;
+    })();
+
+    try {
+      return await membershipSettingsInFlight;
+    } finally {
+      membershipSettingsInFlight = null;
+    }
   },
 
   /**
@@ -113,8 +134,10 @@ export const membershipService = {
     if (!res.ok || data?.status !== "success") {
       throw new Error(data?.message || "멤버십 설정 저장에 실패했습니다.");
     }
+    const normalized = normalizeMembershipSettings(data.settings);
+    membershipSettingsCache = { data: normalized, ts: Date.now() };
     return {
-      settings: normalizeMembershipSettings(data.settings),
+      settings: normalized,
       message: data.message || "멤버십 설정이 저장되었습니다.",
     };
   },

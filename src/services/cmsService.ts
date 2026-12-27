@@ -75,16 +75,62 @@ export interface SupportContent {
   active: boolean;
 }
 
+const SITE_CONFIG_CACHE_TTL_MS = 30_000;
+const BANNERS_CACHE_TTL_MS = 20_000;
+const NOTICE_CACHE_TTL_MS = 20_000;
+
+let siteConfigCache: { data: SiteConfig; ts: number } | null = null;
+let siteConfigInFlight: Promise<SiteConfig> | null = null;
+
+const bannersCache = new Map<string, { data: Banner[]; ts: number }>();
+const bannersInFlight = new Map<string, Promise<Banner[]>>();
+
+let latestNoticeCache: { data: SupportContent | null; ts: number } | null = null;
+let latestNoticeInFlight: Promise<SupportContent | null> | null = null;
+
+const siteConfigListeners = new Set<(config: SiteConfig) => void>();
+let sharedSiteConfigChannel: ReturnType<typeof supabase.channel> | null = null;
+
+const bannerListeners = new Set<() => void>();
+let sharedBannerChannel: ReturnType<typeof supabase.channel> | null = null;
+
 export const cmsService = {
+  invalidateBannersCache() {
+    bannersCache.clear();
+  },
+
+  invalidateSiteConfigCache() {
+    siteConfigCache = null;
+  },
+
   // Banners
   async getBanners(type?: 'main' | 'course' | 'special' | 'beone_exclusive'): Promise<Banner[]> {
-    let query = supabase.from('banners').select('*').eq('is_deleted', false).eq('active', true).order('order', { ascending: true });
-    if (type) {
-      query = query.eq('type', type);
+    const cacheKey = type || '__all_active__';
+    const cached = bannersCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < BANNERS_CACHE_TTL_MS) {
+      return cached.data;
     }
-    const { data, error } = await query;
-    if (error) console.error('Error fetching banners:', error);
-    return data || [];
+    const existing = bannersInFlight.get(cacheKey);
+    if (existing) return existing;
+
+    const req = (async () => {
+      let query = supabase.from('banners').select('*').eq('is_deleted', false).eq('active', true).order('order', { ascending: true });
+      if (type) {
+        query = query.eq('type', type);
+      }
+      const { data, error } = await query;
+      if (error) console.error('Error fetching banners:', error);
+      const list = data || [];
+      bannersCache.set(cacheKey, { data: list, ts: Date.now() });
+      return list;
+    })();
+
+    bannersInFlight.set(cacheKey, req);
+    try {
+      return await req;
+    } finally {
+      bannersInFlight.delete(cacheKey);
+    }
   },
 
   async getAllBanners(): Promise<Banner[]> {
@@ -96,6 +142,7 @@ export const cmsService = {
   async deleteBanner(id: string): Promise<void> {
     if (id && !id.startsWith('new')) {
       await supabase.from('banners').update({ is_deleted: true }).eq('id', id);
+      bannersCache.clear();
     }
   },
 
@@ -106,6 +153,7 @@ export const cmsService = {
   },
 
   async saveBanners(banners: Banner[]): Promise<void> {
+    bannersCache.clear();
     try {
       for (const banner of banners) {
         // Updated_at field added automatically if we wanted, but let's be explicit
@@ -182,6 +230,45 @@ export const cmsService = {
   },
 
   // Support / Support Pages content
+  async getLatestNotice(): Promise<SupportContent | null> {
+    if (latestNoticeCache && Date.now() - latestNoticeCache.ts < NOTICE_CACHE_TTL_MS) {
+      return latestNoticeCache.data;
+    }
+    if (latestNoticeInFlight) return latestNoticeInFlight;
+
+    latestNoticeInFlight = (async () => {
+      const { data, error } = await supabase
+        .from('support_contents')
+        .select('id, type, title, active, created_at')
+        .eq('type', 'notice')
+        .eq('is_deleted', false)
+        .order('created_at', { ascending: false })
+        .limit(5);
+      if (error) {
+        console.error('Error fetching latest notice:', error);
+        return null;
+      }
+      const rows: SupportContent[] = (data || []).map((row: any) => ({
+        id: row.id,
+        type: row.type,
+        title: row.title,
+        content: '',
+        active: Boolean(row.active),
+        createdAt: row.created_at,
+        ...(row.created_at ? { created_at: row.created_at } : {}),
+      }));
+      const activeOne = rows.find(n => n.active) || rows[0] || null;
+      latestNoticeCache = { data: activeOne, ts: Date.now() };
+      return activeOne;
+    })();
+
+    try {
+      return await latestNoticeInFlight;
+    } finally {
+      latestNoticeInFlight = null;
+    }
+  },
+
   async getSupportContent(type?: string): Promise<SupportContent[]> {
     let query = supabase.from('support_contents').select('*').eq('is_deleted', false).order('created_at', { ascending: false });
     if (type) {
@@ -280,6 +367,13 @@ export const cmsService = {
 
   // Config
   async getSiteConfig(): Promise<SiteConfig> {
+    if (siteConfigCache && Date.now() - siteConfigCache.ts < SITE_CONFIG_CACHE_TTL_MS) {
+      return siteConfigCache.data;
+    }
+    if (siteConfigInFlight) {
+      return siteConfigInFlight;
+    }
+
     const defaultConfig: SiteConfig = {
       site_name: '비원아카데미',
       primary_color: '#9333ea',
@@ -291,25 +385,31 @@ export const cmsService = {
       banner_interval: 5000
     };
 
-    try {
-      // Get the first record (usually only one)
-      const { data, error } = await supabase.from('site_config').select('*').limit(1).maybeSingle();
-      
-      if (error) {
-        console.warn('Error fetching site config:', error);
+    siteConfigInFlight = (async () => {
+      try {
+        const { data, error } = await supabase.from('site_config').select('*').limit(1).maybeSingle();
+        if (error) {
+          console.warn('Error fetching site config:', error);
+          return defaultConfig;
+        }
+        const merged = data ? { ...defaultConfig, ...data } : defaultConfig;
+        siteConfigCache = { data: merged, ts: Date.now() };
+        return merged;
+      } catch (e) {
+        console.error('Unexpected error in getSiteConfig:', e);
         return defaultConfig;
       }
-      
-      if (!data) return defaultConfig;
-      
-      return { ...defaultConfig, ...data };
-    } catch (e) {
-      console.error('Unexpected error in getSiteConfig:', e);
-      return defaultConfig;
+    })();
+
+    try {
+      return await siteConfigInFlight;
+    } finally {
+      siteConfigInFlight = null;
     }
   },
 
   async saveSiteConfig(config: SiteConfig): Promise<void> {
+    siteConfigCache = null;
     try {
       // 1. Get the latest record ID
       const { data: existing, error: fetchError } = await supabase.from('site_config').select('id').limit(1).maybeSingle();
@@ -363,33 +463,58 @@ export const cmsService = {
   },
 
   subscribeToSiteConfig(onUpdate: (config: SiteConfig) => void) {
-    const channelName = `site-config-changes-${Math.random().toString(36).substring(2, 7)}`;
-    return supabase
-      .channel(channelName)
-      .on('postgres_changes', { 
-        event: '*', 
-        schema: 'public', 
-        table: 'site_config' 
-      }, (payload) => {
-        if (payload.new) {
-          onUpdate(payload.new as SiteConfig);
+    siteConfigListeners.add(onUpdate);
+    if (!sharedSiteConfigChannel) {
+      sharedSiteConfigChannel = supabase
+        .channel('site-config-shared')
+        .on('postgres_changes', {
+          event: '*',
+          schema: 'public',
+          table: 'site_config'
+        }, (payload) => {
+          if (payload.new) {
+            siteConfigCache = null;
+            const next = payload.new as SiteConfig;
+            siteConfigListeners.forEach((cb) => cb(next));
+          }
+        })
+        .subscribe();
+    }
+    return {
+      unsubscribe() {
+        siteConfigListeners.delete(onUpdate);
+        if (siteConfigListeners.size === 0 && sharedSiteConfigChannel) {
+          sharedSiteConfigChannel.unsubscribe();
+          sharedSiteConfigChannel = null;
         }
-      })
-      .subscribe();
+      }
+    };
   },
 
   subscribeToBanners(onUpdate: () => void) {
-    const channelName = `banners-changes-${Math.random().toString(36).substring(2, 7)}`;
-    return supabase
-      .channel(channelName)
-      .on('postgres_changes', { 
-        event: '*', 
-        schema: 'public', 
-        table: 'banners' 
-      }, () => {
-        onUpdate();
-      })
-      .subscribe();
+    bannerListeners.add(onUpdate);
+    if (!sharedBannerChannel) {
+      sharedBannerChannel = supabase
+        .channel('banners-shared')
+        .on('postgres_changes', {
+          event: '*',
+          schema: 'public',
+          table: 'banners'
+        }, () => {
+          bannersCache.clear();
+          bannerListeners.forEach((cb) => cb());
+        })
+        .subscribe();
+    }
+    return {
+      unsubscribe() {
+        bannerListeners.delete(onUpdate);
+        if (bannerListeners.size === 0 && sharedBannerChannel) {
+          sharedBannerChannel.unsubscribe();
+          sharedBannerChannel = null;
+        }
+      }
+    };
   },
 
   // Payment Settings

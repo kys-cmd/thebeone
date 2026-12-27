@@ -21,5 +21,16 @@ export default defineConfig(({mode}) => {
       allowedHosts: true,
       ...(process.env.DISABLE_HMR === 'true' ? { hmr: false } : {}),
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            'vendor-react': ['react', 'react-dom', 'react-router-dom'],
+            'vendor-supabase': ['@supabase/supabase-js'],
+            'vendor-motion': ['motion'],
+          },
+        },
+      },
+    },
   };
 });
