@@ -25,7 +25,7 @@ export default function Home() {
     {
       title: '비원 아카데미에 오신 것을 환영합니다',
       subtitle: '기초부터 실무까지, 각 분야 전문가들의 프리미엄 노하우를 제공합니다.\n당신의 한계를 뛰어넘는 성장의 여정을 지금 시작해보세요.',
-      image: 'https://images.unsplash.com/photo-1551288049-bbbda5012375?auto=format&fit=crop&q=80&w=1200',
+      image: 'https://images.unsplash.com/photo-1522202176988-66273c2fd55f?auto=format&fit=crop&q=80&w=1200',
       link: '/courses',
       bg_color: '#6b21a8',
       video_url: null,
@@ -183,7 +183,7 @@ export default function Home() {
     discount_price: c.discount_price,
     is_free: c.is_free,
     discount: (c.price && c.discount_price) ? Math.round((1 - (c.discount_price / c.price)) * 100) : 0,
-    thumbnail: c.thumbnail || 'https://images.unsplash.com/photo-1551288049-bbbda5012375?auto=format&fit=crop&q=80&w=800',
+    thumbnail: c.thumbnail || 'https://images.unsplash.com/photo-1522202176988-66273c2fd55f?auto=format&fit=crop&q=80&w=800',
     isClosed: isCourseRegistrationClosed(c),
   }));
 
@@ -373,7 +373,7 @@ export default function Home() {
             instructor: '비원아카데미',
             price: 0,
             discount: 0,
-            thumbnail: 'https://images.unsplash.com/photo-1551288049-bbbda5012375?auto=format&fit=crop&q=80&w=800',
+            thumbnail: 'https://images.unsplash.com/photo-1522202176988-66273c2fd55f?auto=format&fit=crop&q=80&w=800',
           }
         ]}
       />

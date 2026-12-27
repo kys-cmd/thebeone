@@ -124,7 +124,7 @@ export default function Courses() {
                 <Link to={`/course/${course.id}`} className="group flex flex-col gap-3 sm:gap-4">
                   <div className="relative aspect-[16/10] bg-slate-100 rounded-xl sm:rounded-2xl overflow-hidden shadow-xs group-hover:shadow-xl transition-all duration-300">
                     <img 
-                      src={course.thumbnail || 'https://images.unsplash.com/photo-1551288049-bbbda5012375?auto=format&fit=crop&q=80&w=800'} 
+                      src={course.thumbnail || 'https://images.unsplash.com/photo-1522202176988-66273c2fd55f?auto=format&fit=crop&q=80&w=800'} 
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" 
                       alt={course.title} 

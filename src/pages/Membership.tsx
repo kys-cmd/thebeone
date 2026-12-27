@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Calendar,
+  Clock,
   Crown,
   Loader2,
   ShoppingCart,
@@ -43,6 +44,11 @@ export default function Membership() {
   }, []);
 
   const handleSelectMembership = async (tier: NewMembershipTier) => {
+    if (!settings.pageEnabled) {
+      toast.info("비원멤버십은 현재 준비 중입니다.");
+      return;
+    }
+
     if (!user) {
       toast.info("로그인 후 멤버십 결제를 진행하실 수 있습니다.");
       navigate("/auth/login");
@@ -73,6 +79,41 @@ export default function Membership() {
       <div className="min-h-[70vh] flex flex-col items-center justify-center bg-slate-50 gap-3">
         <Loader2 className="w-9 h-9 animate-spin text-purple-600" />
         <p className="text-sm font-semibold text-slate-500">비원 멤버십 정보를 불러오는 중입니다...</p>
+      </div>
+    );
+  }
+
+  if (!settings.pageEnabled) {
+    return (
+      <div className="min-h-[75vh] bg-slate-50 flex items-center justify-center px-4 py-20">
+        <div className="max-w-lg w-full bg-white rounded-2xl border border-slate-200/80 shadow-sm p-10 sm:p-12 text-center space-y-6">
+          <div className="w-16 h-16 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center mx-auto">
+            <Clock className="w-8 h-8" />
+          </div>
+          <div className="space-y-2.5">
+            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-slate-900 break-keep">
+              비원멤버십은 현재 준비 중입니다.
+            </h1>
+            <p className="text-sm font-medium text-slate-500 leading-relaxed break-keep">
+              더 나은 혜택과 구성으로 곧 오픈될 예정입니다.
+            </p>
+          </div>
+          <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
+            <Link to="/">
+              <Button
+                variant="outline"
+                className="h-11 px-6 rounded-xl border-slate-200 text-slate-700 font-bold text-xs cursor-pointer"
+              >
+                홈으로 돌아가기
+              </Button>
+            </Link>
+            <Link to="/courses">
+              <Button className="h-11 px-6 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs cursor-pointer">
+                정규강의 둘러보기
+              </Button>
+            </Link>
+          </div>
+        </div>
       </div>
     );
   }

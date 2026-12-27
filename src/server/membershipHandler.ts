@@ -1706,6 +1706,15 @@ export async function handleMembershipAction(params: {
       }
 
       const settings = await loadMembershipSettings(supabaseAdmin);
+      if (!settings.pageEnabled) {
+        return {
+          httpStatus: 400,
+          payload: {
+            status: "error",
+            message: "비원멤버십은 현재 준비 중입니다.",
+          },
+        };
+      }
       const plan = getPlanByTier(settings, rawTier);
 
       const eligibility = await checkMembershipPurchaseEligibility(supabaseAdmin, {
@@ -1804,7 +1813,7 @@ export async function handleMembershipAction(params: {
         payload: {
           status: "success",
           settings: saved,
-          message: "멤버십 설정(결제금액·통이미지·버튼 영역)이 저장되었습니다.",
+          message: "멤버십 설정(페이지 활성화·결제금액·통이미지·버튼 영역)이 저장되었습니다.",
         },
       };
     }

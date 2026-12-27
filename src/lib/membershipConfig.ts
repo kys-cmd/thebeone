@@ -34,6 +34,8 @@ export interface MembershipPlanSetting {
 }
 
 export interface MembershipSystemSettings {
+  /** 비원 멤버십 페이지 활성화 여부 (false면 '비원멤버십은 현재 준비 중입니다.' 노출) */
+  pageEnabled: boolean;
   /** 비원 멤버십 통이미지 URL (비어있으면 안내 카드 노출) */
   pageImageUrl: string;
   /** 페이지 상단 제목 (이미지 미등록 시 또는 접근성용) */
@@ -81,6 +83,7 @@ export function isMembershipSalesOpen(_nowMs: number = Date.now()): boolean {
 }
 
 export const DEFAULT_MEMBERSHIP_SETTINGS: MembershipSystemSettings = {
+  pageEnabled: true,
   pageImageUrl: "",
   pageTitle: "비원아카데미 멤버십",
   pageNotice: "결제일과 관계없이 2027년 1월 1일부터 2027년 1월 31일까지 해당 멤버십을 이용하실 수 있습니다.",
@@ -184,6 +187,7 @@ export function normalizePlanSetting(
 export function normalizeMembershipSettings(raw: any): MembershipSystemSettings {
   const src = raw && typeof raw === "object" ? raw : {};
   return {
+    pageEnabled: typeof src.pageEnabled === "boolean" ? src.pageEnabled : true,
     pageImageUrl: typeof src.pageImageUrl === "string" ? src.pageImageUrl.trim() : "",
     pageTitle:
       typeof src.pageTitle === "string" && src.pageTitle.trim()

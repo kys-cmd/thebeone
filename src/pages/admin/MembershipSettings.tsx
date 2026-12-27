@@ -3,6 +3,8 @@ import { Link } from "react-router-dom";
 import {
   Crown,
   ExternalLink,
+  Eye,
+  EyeOff,
   Image as ImageIcon,
   Loader2,
   MousePointerClick,
@@ -153,6 +155,31 @@ export default function AdminMembershipSettings() {
     }
   };
 
+  const handleTogglePageEnabled = async (nextEnabled: boolean) => {
+    if (settings.pageEnabled === nextEnabled || isSaving) return;
+    const nextSettings: MembershipSystemSettings = {
+      ...settings,
+      pageEnabled: nextEnabled,
+    };
+    setSettings(nextSettings);
+
+    try {
+      setIsSaving(true);
+      const res = await membershipService.saveSettings(nextSettings);
+      setSettings(res.settings);
+      toast.success(
+        nextEnabled
+          ? "비원 멤버십 페이지가 활성화되었습니다."
+          : "비원 멤버십 페이지가 비활성화되어 '비원멤버십은 현재 준비 중입니다.'가 표시됩니다."
+      );
+    } catch (err: any) {
+      setSettings((prev) => ({ ...prev, pageEnabled: !nextEnabled }));
+      toast.error(err?.message || "비원 멤버십 페이지 상태 변경에 실패했습니다.");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   if (isLoading) {
     return (
       <div className="py-24 flex flex-col items-center justify-center gap-3">
@@ -198,6 +225,81 @@ export default function AdminMembershipSettings() {
           </Button>
         </div>
       </header>
+
+      {/* 0. 비원 멤버십 페이지 활성화 / 비활성화 */}
+      <Card
+        className={`rounded-xl border shadow-none transition-colors ${
+          settings.pageEnabled
+            ? "border-emerald-200/90 bg-white"
+            : "border-amber-300 bg-amber-50/40"
+        }`}
+      >
+        <CardContent className="p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                settings.pageEnabled
+                  ? "bg-emerald-50 text-emerald-700"
+                  : "bg-amber-100 text-amber-700"
+              }`}
+            >
+              {settings.pageEnabled ? (
+                <Eye className="w-5 h-5" />
+              ) : (
+                <EyeOff className="w-5 h-5" />
+              )}
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base font-black text-slate-900">
+                  비원 멤버십 페이지 노출 상태
+                </h2>
+                <span
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-black ${
+                    settings.pageEnabled
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-amber-200/80 text-amber-900"
+                  }`}
+                >
+                  {settings.pageEnabled ? "활성화됨" : "비활성화됨 (준비 중)"}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600">
+                {settings.pageEnabled
+                  ? "비원 멤버십 페이지가 정상 노출되며 회원이 멤버십을 가입·결제할 수 있습니다."
+                  : "비원 멤버십 페이지에 접속하면 '비원멤버십은 현재 준비 중입니다.' 안내 화면이 표시되며 결제가 차단됩니다."}
+              </p>
+            </div>
+          </div>
+
+          <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200/80 shrink-0 self-start md:self-center">
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => handleTogglePageEnabled(true)}
+              className={`px-4 py-2 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                settings.pageEnabled
+                  ? "bg-emerald-600 text-white shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              활성화
+            </button>
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => handleTogglePageEnabled(false)}
+              className={`px-4 py-2 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                !settings.pageEnabled
+                  ? "bg-amber-600 text-white shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              비활성화
+            </button>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* 1. 결제금액 설정 (한시적 고정 일정 안내 포함) */}
       <Card className="rounded-xl border border-slate-200/80 shadow-none bg-white">

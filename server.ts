@@ -233,12 +233,10 @@ async function startServer() {
     }
   }
 
-  // Log all requests
+  // Log API requests only (skip Vite ESM / static asset chatter)
   app.use((req, res, next) => {
     if (req.url.startsWith("/api")) {
       console.log(`[${new Date().toISOString()}] API REQUEST: ${req.method} ${req.url}`);
-    } else {
-      console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
     }
     next();
   });
@@ -5158,6 +5156,8 @@ async function startServer() {
   });
 
   const httpServer = http.createServer(app);
+  httpServer.keepAliveTimeout = 65000;
+  httpServer.headersTimeout = 66000;
 
   // Serve static assets OR Vite middleware
   if (process.env.NODE_ENV !== "production") {

@@ -95,13 +95,13 @@ export default function AdminMembershipMembers() {
     const q = searchTerm.trim().toLowerCase();
     if (!q) return true;
     return (
-      rec.userName.toLowerCase().includes(q) ||
-      rec.userNickname.toLowerCase().includes(q) ||
-      (rec.userRealName || "").toLowerCase().includes(q) ||
-      rec.userEmail.toLowerCase().includes(q) ||
-      rec.userPhone.toLowerCase().includes(q) ||
-      rec.merchantUid.toLowerCase().includes(q) ||
-      rec.periodLabel.toLowerCase().includes(q)
+      String(rec.userName || "").toLowerCase().includes(q) ||
+      String(rec.userNickname || "").toLowerCase().includes(q) ||
+      String(rec.userRealName || "").toLowerCase().includes(q) ||
+      String(rec.userEmail || "").toLowerCase().includes(q) ||
+      String(rec.userPhone || "").toLowerCase().includes(q) ||
+      String(rec.merchantUid || "").toLowerCase().includes(q) ||
+      String(rec.periodLabel || "").toLowerCase().includes(q)
     );
   });
 
@@ -157,7 +157,11 @@ export default function AdminMembershipMembers() {
         결제금액: rec.recordType === "payment" ? rec.amount : 0,
         주문번호: rec.merchantUid,
         상태: statusText,
-        결제일시: rec.paidAt ? format(new Date(rec.paidAt), "yyyy-MM-dd HH:mm:ss", { locale: ko }) : "-",
+        결제일시: (() => {
+          if (!rec.paidAt) return "-";
+          const d = new Date(rec.paidAt);
+          return Number.isNaN(d.getTime()) ? "-" : format(d, "yyyy-MM-dd HH:mm:ss", { locale: ko });
+        })(),
       };
     });
 
@@ -466,7 +470,11 @@ export default function AdminMembershipMembers() {
 
                       <td className="py-3 px-2 whitespace-nowrap tabular-nums">
                         <div className="text-xs font-medium text-slate-800">
-                          {rec.paidAt ? format(new Date(rec.paidAt), "yyyy-MM-dd", { locale: ko }) : "-"}
+                          {(() => {
+                            if (!rec.paidAt) return "-";
+                            const d = new Date(rec.paidAt);
+                            return Number.isNaN(d.getTime()) ? "-" : format(d, "yyyy-MM-dd", { locale: ko });
+                          })()}
                         </div>
                         <div className="text-[11px] text-slate-400 font-mono truncate max-w-[140px]" title={rec.merchantUid}>
                           {rec.merchantUid !== "-" ? rec.merchantUid : ""}

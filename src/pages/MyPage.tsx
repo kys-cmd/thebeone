@@ -1101,7 +1101,7 @@ export default function MyPage() {
                          <Card key={course.id} className="overflow-hidden border-none shadow-sm rounded-xl sm:rounded-2xl group hover:shadow-2xl transition-all bg-white flex flex-col justify-between">
                            <div>
                              <div className="aspect-[16/9] bg-gray-100 relative">
-                                <img src={course.thumbnail || "https://images.unsplash.com/photo-1551288049-bbbda5012375?auto=format&fit=crop&q=80&w=800"} className="w-full h-full object-cover" alt="" />
+                                <img src={course.thumbnail || "https://images.unsplash.com/photo-1522202176988-66273c2fd55f?auto=format&fit=crop&q=80&w=800"} className="w-full h-full object-cover" alt="" />
                                  {isBlocked && (
                                    <div className="absolute inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-10">
                                      <span className="text-white font-black text-sm bg-red-600 px-3.5 py-1.5 rounded-full shadow-lg shadow-red-600/30">
@@ -1303,7 +1303,7 @@ export default function MyPage() {
                               <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 sm:gap-6 flex-1 min-w-0">
                                 {/* Thumbnail */}
                                 <div className="w-full sm:w-44 aspect-[16/9] bg-gray-100 relative rounded-xl sm:rounded-2xl overflow-hidden shrink-0">
-                                  <img src={course.thumbnail || "https://images.unsplash.com/photo-1551288049-bbbda5012375?auto=format&fit=crop&q=80&w=800"} className="w-full h-full object-cover" alt="" />
+                                  <img src={course.thumbnail || "https://images.unsplash.com/photo-1522202176988-66273c2fd55f?auto=format&fit=crop&q=80&w=800"} className="w-full h-full object-cover" alt="" />
                                   {isBlocked && (
                                     <div className="absolute inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-10">
                                       <span className="text-white font-black text-[10px] bg-red-600 px-2.5 py-1 rounded-full shadow-lg">
@@ -1371,7 +1371,7 @@ export default function MyPage() {
                           <Card key={course.id} className="overflow-hidden border-none shadow-sm rounded-xl sm:rounded-2xl group hover:shadow-2xl transition-all bg-white flex flex-col justify-between">
                             <div>
                               <div className="aspect-[16/9] bg-gray-100 relative">
-                                 <img src={course.thumbnail || "https://images.unsplash.com/photo-1551288049-bbbda5012375?auto=format&fit=crop&q=80&w=800"} className="w-full h-full object-cover" alt="" />
+                                 <img src={course.thumbnail || "https://images.unsplash.com/photo-1522202176988-66273c2fd55f?auto=format&fit=crop&q=80&w=800"} className="w-full h-full object-cover" alt="" />
                                  {isBlocked && (
                                    <div className="absolute inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-10">
                                      <span className="text-white font-black text-sm bg-red-600 px-3.5 py-1.5 rounded-full shadow-lg shadow-red-600/30">
