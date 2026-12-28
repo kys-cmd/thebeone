@@ -39,7 +39,7 @@ export interface PaymentSettings {
   id?: string;
   pg_id: string; // MID
   portone_store_id?: string; // IMP_ID
-  pg_company: 'html5_inicis' | 'kcp' | 'uplus' | 'mobilians' | string;
+  pg_company: 'html5_inicis' | 'kcp' | 'mobilians' | string;
   pg_mode: 'live' | 'test';
   inicis_key_url?: string;
   inicis_sign_key?: string;

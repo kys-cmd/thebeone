@@ -19,7 +19,6 @@ import {
   GraduationCap,
   Radio,
   Ticket,
-  Wallet,
   Crown,
   SlidersHorizontal
 } from 'lucide-react';
@@ -39,8 +38,7 @@ const ADMIN_MENUS = [
   { icon: <Ticket className="w-5 h-5" />, label: '쿠폰/마일리지', path: '/admin/coupons' },
   { icon: <Bell className="w-5 h-5" />, label: '알림/푸시 관리', path: '/admin/notifications' },
   { icon: <Star className="w-5 h-5" />, label: '수강 후기 관리', path: '/admin/reviews' },
-  { icon: <CreditCard className="w-5 h-5" />, label: '(구)매출관리', path: '/admin/sales' },
-  { icon: <Wallet className="w-5 h-5" />, label: '(토스)매출관리', path: '/admin/toss-sales' },
+  { icon: <CreditCard className="w-5 h-5" />, label: '매출관리', path: '/admin/sales' },
   { icon: <BarChart className="w-5 h-5" />, label: '매출 분석', path: '/admin/stats' },
   { icon: <MessageSquare className="w-5 h-5" />, label: '커뮤니티 관리', path: '/admin/community' },
   { icon: <Layout className="w-5 h-5" />, label: '페이지 디자인', path: '/admin/cms' },

@@ -23,10 +23,6 @@ import {
   handleInicisSettingsAction,
 } from "../../src/server/inicisConfigHelper";
 import {
-  TOSS_PAYMENT_ACTIONS,
-  handleTossPaymentAction,
-} from "../../src/server/tossPaymentHandler";
-import {
   fetchAdminCourseEnrollmentCounts,
   fetchAdminEnrollments,
   fetchEnrichedAdminOrders,
@@ -535,21 +531,6 @@ export const handler: Handler = async (event, context) => {
 
     if (INICIS_SETTINGS_ACTIONS.has(action)) {
       const result = await handleInicisSettingsAction({
-        action,
-        body,
-        supabaseAdmin,
-        requestingUser,
-        isAdminCheck: isAdminUser,
-      });
-      return {
-        statusCode: result.httpStatus,
-        headers: responseHeaders,
-        body: JSON.stringify(result.payload),
-      };
-    }
-
-    if (TOSS_PAYMENT_ACTIONS.has(action)) {
-      const result = await handleTossPaymentAction({
         action,
         body,
         supabaseAdmin,

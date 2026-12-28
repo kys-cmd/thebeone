@@ -29,7 +29,6 @@ const Register = lazy(() => import('./pages/auth/Register'));
 const AuthCallback = lazy(() => import('./pages/auth/AuthCallback'));
 const ResetPassword = lazy(() => import('./pages/auth/ResetPassword'));
 const PaymentCallback = lazy(() => import('./pages/payment/Callback'));
-const NewPayPage = lazy(() => import('./pages/NewPay'));
 
 // Support & Legal Pages
 const NoticePage = lazy(() => import('./pages/support/Notice'));
@@ -53,7 +52,6 @@ const AdminCommunityEditor = lazy(() => import('./pages/admin/CommunityEditor'))
 const AdminStatistics = lazy(() => import('./pages/admin/Statistics'));
 const AdminSystemSettings = lazy(() => import('./pages/admin/SystemSettings'));
 const AdminSalesManagement = lazy(() => import('./pages/admin/SalesManagement'));
-const AdminTossSalesManagement = lazy(() => import('./pages/admin/TossSalesManagement'));
 const AdminInstructorManagement = lazy(() => import('./pages/admin/InstructorManagement'));
 const AdminReviewManagement = lazy(() => import('./pages/admin/ReviewManagement'));
 const AdminSupportInquiries = lazy(() => import('./pages/admin/SupportInquiries'));
@@ -72,8 +70,7 @@ const AdminMembershipMembers = lazy(() => import('./pages/admin/MembershipMember
 const isProfileGateExempt = (pathname: string) =>
   pathname === '/mypage' ||
   pathname.startsWith('/auth') ||
-  pathname.startsWith('/payment') ||
-  pathname.startsWith('/new_pay');
+  pathname.startsWith('/payment');
 
 /**
  * 구글 간편가입 회원이 기본정보를 저장하기 전에는 서비스를 이용할 수 없도록 막는다.
@@ -132,8 +129,7 @@ function PublicLayout() {
 
   const isAuthRoute =
     location.pathname.startsWith('/auth') ||
-    location.pathname.startsWith('/payment') ||
-    location.pathname.startsWith('/new_pay');
+    location.pathname.startsWith('/payment');
 
   const isIncomplete = isProfileIncomplete(user, provider);
 
@@ -266,7 +262,6 @@ function AppContent() {
           <Route path="community/edit/:id" element={<AdminCommunityEditor />} />
           <Route path="community/:id" element={<AdminCommunityManagement />} />
           <Route path="sales" element={<AdminSalesManagement />} />
-          <Route path="toss-sales" element={<AdminTossSalesManagement />} />
           <Route path="stats" element={<AdminStatistics />} />
           <Route path="settings" element={<AdminSystemSettings />} />
           <Route path="support" element={<AdminSupportInquiries />} />
@@ -306,7 +301,6 @@ function AppContent() {
           <Route path="/auth/callback" element={<AuthCallback />} />
           <Route path="/auth/reset-password" element={<ResetPassword />} />
           <Route path="/payment/callback" element={<PaymentCallback />} />
-          <Route path="/new_pay" element={<NewPayPage />} />
           
           {/* Support Routes */}
           <Route path="/support/notice" element={<NoticePage />} />

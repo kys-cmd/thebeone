@@ -153,8 +153,7 @@ export const handler: Handler = async (event) => {
         if (
           hostname.includes("MY_APP_URL") ||
           hostname.includes("your-project") ||
-          hostname.includes("inicis.com") ||
-          hostname.includes("toss")
+          hostname.includes("inicis.com")
         ) {
           continue;
         }

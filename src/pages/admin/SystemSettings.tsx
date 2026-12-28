@@ -38,7 +38,6 @@ import { storageService } from '@/services/storageService';
 const PG_COMPANIES = [
   { id: 'html5_inicis', name: 'KG이니시스' },
   { id: 'kcp', name: 'NHNKCP' },
-  { id: 'uplus', name: '토스페이먼츠(LG유플러스)' },
   { id: 'mobilians', name: '모빌리언스' }
 ];
 

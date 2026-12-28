@@ -33,10 +33,6 @@ import {
   handleInicisSettingsAction,
 } from "./src/server/inicisConfigHelper";
 import {
-  TOSS_PAYMENT_ACTIONS,
-  handleTossPaymentAction,
-} from "./src/server/tossPaymentHandler";
-import {
   fetchCourseOgMeta,
   getRequestOrigin,
   injectOgTagsIntoHtml,
@@ -1171,7 +1167,7 @@ async function startServer() {
           if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "0.0.0.0" || hostname.includes("localhost")) {
             continue;
           }
-          if (hostname.includes("MY_APP_URL") || hostname.includes("your-project") || hostname.includes("inicis.com") || hostname.includes("toss")) {
+          if (hostname.includes("MY_APP_URL") || hostname.includes("your-project") || hostname.includes("inicis.com")) {
             continue;
           }
           return `${parsed.protocol}//${parsed.host}`;
@@ -1827,18 +1823,6 @@ async function startServer() {
           .maybeSingle();
         return !!(profile && (profile.role === "admin" || profile.role === "super_admin"));
       };
-
-      // TOSS PAYMENTS V2 (Billing, Normal/Widget, Admin Settings & Sales)
-      if (TOSS_PAYMENT_ACTIONS.has(action)) {
-        const result = await handleTossPaymentAction({
-          action,
-          body: req.body || {},
-          supabaseAdmin,
-          requestingUser,
-          isAdminCheck,
-        });
-        return res.status(result.httpStatus).json(result.payload);
-      }
 
       if (!supabaseAdmin) {
         return res.status(500).json({ status: "error", message: "Supabase Administrator credentials not configured." });
